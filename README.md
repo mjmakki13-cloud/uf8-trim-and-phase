@@ -1,0 +1,190 @@
+<img src="icon.png" width="128" alt="UF8 Trim and Phase icon" align="right">
+
+# UF8 Trim and Phase
+
+**Put LUNA's console on your SSL UF8 and UF1.**
+
+UF8 Trim and Phase puts LUNA's input trim, phase invert, tape, track delay and summing on the
+knobs, keys and faders of an SSL UF8 and UF1. It covers up to 64 tracks across four pages and
+ten summing buses, and a companion page puts your LUNA track names and colours on the
+controllers.
+
+> UF8 Trim and Phase is an independent project. It is not made, endorsed or supported by
+> Solid State Logic or Universal Audio. SSL, UF8, UF1 and SSL 360° are trademarks of Solid
+> State Logic; LUNA is a trademark of Universal Audio, Inc.; Neve, API, Studer and Ampex of
+> their owners.
+
+## What it does
+
+| On the UF8 | In LUNA |
+|---|---|
+| V-Pot | Input trim of that strip's track |
+| Push the V-Pot | Trim back to 0 dB |
+| Soft key above the display | Phase invert on or off |
+| Fader, pages 1 to 4 | Tape saturation of that strip's track |
+| PAGE keys, pages 1 to 4 | The next 16 tracks (the next 8 with one UF8) |
+| Page 5, soft keys 1 to 8 | Tape machine of the track selected in LUNA |
+| Page 5, faders | Track delay |
+
+| On the UF1 | In LUNA |
+|---|---|
+| V-Pots 1 and 2 | Headroom and trim of the page's first summing bus |
+| V-Pots 3 and 4 | Headroom and trim of the page's second summing bus |
+| Push V-Pot 1 or 3 | Summing on or off for that bus |
+| Push V-Pot 2 or 4 | Impedance (Neve Summing) |
+| Soft keys 1 to 4 | Light up in the colour of the bus below them |
+| PAGE keys, pages 1 to 5 | Two summing buses per page, ten in all |
+| Fader and one key (optional) | Trim and phase of the track selected in LUNA |
+
+The panel in LUNA shows the same strips, values and page as the hardware.
+
+## What you need
+
+- LUNA 3.1.2 or later. Tested on macOS; not tested on Windows.
+- One or two SSL UF8s. A UF1 is optional: it adds the summing controls.
+- SSL 360° running, with one layer of each controller set to MIDI CC.
+- For the tape controls, a LUNA tape extension on the track. For the summing controls, Neve
+  Summing or API Summing on the bus.
+
+## Install
+
+1. Download `UF8-Trim-and-Phase.lunaaddon` from the [latest release](https://github.com/mjmakki13-cloud/uf8-trim-and-phase/releases/latest).
+2. Double-click it. LUNA installs it.
+3. In LUNA, open it from the **Add Ons** menu. It opens as a panel in LUNA's browser. A
+   green dot with your session's name means it is connected.
+
+To update, install the newer file the same way. What the Add On has learned comes back by
+itself when you open your session.
+
+## Set up, once
+
+### Step 1: SSL 360°
+
+1. Set **Layer 2** of each UF8, and of the UF1, to **MIDI CC**. (Layer 1 or 3 also works;
+   you choose the layer in step 2.)
+2. Give the UF8's controls these CC numbers. They are the same on every page; only the MIDI
+   channel changes from page to page.
+
+   | | First UF8 | Second UF8 |
+   |---|---|---|
+   | Faders 1 to 8 | CC 1 to 8 | CC 9 to 16 |
+   | V-Pots 1 to 8 | CC 9 to 16 | CC 17 to 24 |
+   | V-Pot pushes 1 to 8 | CC 17 to 24 | CC 25 to 32 |
+   | Soft keys 1 to 8 | CC 25 to 32 | CC 33 to 40 |
+   | MIDI channel on pages 1, 2, 3, 4, 5 | 1, 2, 3, 4, 5 | 9, 10, 11, 12, 13 |
+
+3. Give the UF1's controls these CC numbers, all on MIDI channel 16.
+
+   | UF1 page | V-Pots 1, 2 | Pushes 1, 2 | V-Pots 3, 4 | Pushes 3, 4 | Soft keys 1 to 4 |
+   |---|---|---|---|---|---|
+   | 1 | CC 11, 12 | CC 13, 14 | CC 15, 16 | CC 17, 18 | CC 61 to 64 |
+   | 2 | CC 21, 22 | CC 23, 24 | CC 25, 26 | CC 27, 28 | CC 71 to 74 |
+   | 3 | CC 31, 32 | CC 33, 34 | CC 35, 36 | CC 37, 38 | CC 81 to 84 |
+   | 4 | CC 41, 42 | CC 43, 44 | CC 45, 46 | CC 47, 48 | CC 91 to 94 |
+   | 5 | CC 51, 52 | CC 53, 54 | CC 55, 56 | CC 57, 58 | CC 101 to 104 |
+
+   For the track selected in LUNA, also give the UF1's fader CC 1 and one free key CC 2.
+
+4. Save the profile. You need the saved file again for the names and colours.
+
+Other CC numbers work too, because the Add On learns whatever your controls send. Keep two
+rules: each page of a UF8 sends the same CC numbers as its page 1, one MIDI channel higher
+per page; and each UF1 summing control has a CC number that no other UF1 page uses.
+
+### Step 2: teach the Add On your controls
+
+In the panel, open **UF8 setup**.
+
+1. **UF8 units:** choose One or Two.
+2. **MIDI ports the MIDI CC layer sends on:** choose the layer you set to MIDI CC.
+3. Put the UF8 on that layer, on page 1.
+4. Click **V-Pots: trim**, then turn V-Pots 1 to 8 from left to right.
+5. Do the same with **V-Pot push: reset** (push each one), **Soft keys: phase** (press each
+   one) and **Faders: saturation** (move each one).
+6. With a second UF8, repeat steps 4 and 5 in its own row.
+7. Go to page 5 on the UF8. Click **Soft keys: tape 1–8**, then press soft keys 1 to 8.
+8. On the UF1, for each of its five pages: go to the page, click that page's number in the
+   three **UF1** rows, one row at a time, and move the controls the row names.
+9. Optional: click **Selected trim** and move the UF1's fader, then click **Selected phase**
+   and press the key you chose.
+
+Pages 2 to 4, and page 5's faders, need no teaching: the Add On works them out from page 1.
+What it has learned is kept on your computer and in the session. **Back up learned
+controls** gives you a copy as text.
+
+### Step 3: names and colours on the hardware (optional)
+
+SSL 360° keeps each control's name and colour inside its profile file, so they are put there
+with a small page that runs in your web browser. Nothing is uploaded.
+
+1. Download `UF8-Label-Maker.html` from the [latest release](https://github.com/mjmakki13-cloud/uf8-trim-and-phase/releases/latest) and open it in
+   Chrome or another Chromium browser.
+2. In the panel, under **UF8 setup › SSL 360° names and colours**, click **Copy names and
+   colours**.
+3. In the label maker, drop your saved SSL 360° profile, paste, and click **Download
+   profile**.
+4. In SSL 360°, load the file it gave you.
+
+You now have track names on the UF8's displays, LUNA's track colours on the UF8's soft keys,
+and each summing bus's name and colour on the UF1. Do it again when tracks are added,
+renamed, moved or recoloured.
+
+## Using it
+
+- **Pages.** Press a PAGE key and move any control: the panel and the Add On switch to that
+  page before the control acts, so the edit lands on the right track.
+- **Tape keys (UF8 page 5).** 1 tape on or off, 2 tape type, 3 speed (IPS), 4 CAL, 5 the
+  ATR-102's extra controls, 6 Auto Cal, 7 Noise, 8 NAB. They work the tape machine of the
+  track selected in LUNA. Type, speed and CAL belong to the machine, so they change for
+  every track on it.
+- **Delay faders (UF8 page 5).** They set the delay of the 16 tracks on the page that holds
+  the track selected in LUNA. A fader has 128 steps, about 8 ms each over LUNA's 0 to
+  1000 ms. **Delay faders** under UF8 setup makes the full travel cover a tenth or a
+  hundredth of that, for finer steps.
+- **Summing buses.** Left on Automatic, the buses that have summing fill the UF1's pages in
+  order, Main first, two to a page. Under UF8 setup you can give any pair of V-Pots a bus by
+  name, and change what the pushes do.
+- **Pick up or Jump.** With Pick up, a knob or fader does nothing until it reaches LUNA's
+  value, so nothing jumps. Jump makes it take over at once.
+- **Latching or Momentary.** How the keys behave.
+
+## Good to know
+
+- Names and colours do not follow LUNA by themselves: SSL 360° only reads them when a
+  profile is loaded.
+- Colours are the nearest of SSL 360°'s twelve. Names are shortened to 8 characters; the
+  label maker's Options change that.
+- The UF1's soft keys only show the bus colour. Pressing them changes nothing in LUNA.
+- The UF8's faders and rings do not follow changes made in LUNA unless **Send values back
+  to the UF8 (experimental)** is on.
+- If a tape or summing control does nothing, select a track with tape, click **Read** under
+  **LUNA report**, and look for "not found".
+- "No SSL V-MIDI port found" at the top of the panel usually means SSL 360° is not running.
+
+## Tested with
+
+Built and used with two UF8s and one UF1 on macOS. One UF8 on its own, and Windows, have not
+been tested.
+
+## For developers
+
+Built with `@uaudio/luna-builder-sdk`, vendored as `vendor/luna.global.js`. `logic.js` holds
+the engine logic with no DOM, `main.js` wires the page, and `tests/` runs against the SDK's
+mock engine with no LUNA needed. The SDK is a git submodule, so clone with it:
+
+```sh
+git clone --recurse-submodules https://github.com/mjmakki13-cloud/uf8-trim-and-phase.git
+cd uf8-trim-and-phase
+npm install
+npm test                  # against the mock engine
+npx ua-builder serve      # http://localhost:8790/ ; LUNA must be running to see live data
+npm run pack              # UF8-Trim-and-Phase.lunaaddon
+```
+
+The suggested CC layout is only a starting point: every control is found by Learn, so the
+names and colours text (`surface.labelSheet()` in `logic.js`) follows any layout. The label
+maker is one self-contained page, `label-maker/UF8-Label-Maker.html`.
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE).

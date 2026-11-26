@@ -1,0 +1,21 @@
+{
+    "package_name": "UF8 Trim and Phase",
+    "id": "com.momakkimusic.uf8_trim_phase",
+    "title": "UF8 Trim and Phase",
+    "version": "0.5.2",
+    "manufacturer": "MoMakki Music",
+    "description": "UF8 Trim and Phase puts LUNA's input trim, phase invert, tape, track delay and summing on the knobs, keys and faders of an SSL UF8 and UF1. It covers up to 64 tracks across four pages and ten summing buses, and a companion page puts your LUNA track names and colours on the controllers.",
+    "categories": [
+        "Control",
+        "Mixing & Mastering"
+    ],
+    "sdk_version": "3.1.2",
+    "min_luna_version": "3.1.2",
+    "engines": [
+        "luna"
+    ],
+    "html": "index.html",
+    "icon": "icon.png",
+    "target": "browser",
+    "run_hidden": true
+}

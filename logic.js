@@ -1,0 +1,1628 @@
+// UF8 Trim and Phase: logic that does not touch the DOM, so tests can exercise it against
+// Luna.MockEngine. main.js turns what Surface.view() returns into DOM.
+//
+// An SSL UF8 layer set to MIDI CC sends plain controller messages on an SSL V-MIDI port. A
+// Surface listens to that port through Luna.MidiInput and turns the messages into edits of
+// LUNA's input trim and phase invert controls:
+//
+//   - eight strips (one UF8) or sixteen (two). Each strip has a trim (V-Pot), a trim reset
+//     (V-Pot switch), a phase key (soft key) and the track's tape saturation (fader);
+//   - the UF8's own MIDI CC pages choose which tracks the strips act on. SSL 360 is set to
+//     send page N on MIDI channel N, so a control's channel says which page the UF8 is on:
+//     the controls are learned on page 1, and the same port and number arriving one to four
+//     channels higher is the same control on pages 2 to 5. Nothing is sent when a PAGE key is
+//     pressed, so the Add On learns of a page change from the first control moved on it;
+//   - page 5 is the tape page: eight keys act on the tape machine of the track selected in
+//     LUNA, and the strip controls do nothing;
+//   - one more trim and phase pair, which always follows the track selected in LUNA: a UF1's
+//     fader and a key, say.
+//
+// Which controller does what is learned from the hardware rather than fixed, because SSL 360
+// lets the user give every fader, V-Pot and key any channel and CC number. A controller is
+// known by the port it arrived on as well as its channel and number: SSL 360 gives each UF8
+// unit its own SSL V-MIDI port per layer, and two units send the same numbers by default.
+
+const AddOnLogic = (() => {
+  const ID = 'com.momakkimusic.uf8_trim_phase';
+  const UNIT = 8;                     // strips on one UF8
+  const STRIPS = 16;                  // most strips: two UF8s
+  const SELECTED = STRIPS;            // index of the selected-track strip in Surface.strips
+  const PAGES = 4;                    // UF8 MIDI CC pages that hold strips: 1-4
+  const TAPE_PAGE = 4;                // index of page 5, the tape page
+  const PAGE_COUNT = 5;
+  const UF1_PAGES = 5;                // a UF1's MIDI CC pages
+  // The buses the UF1 works: two on each page, one on V-Pots 1-2 and one on V-Pots 3-4.
+  // Bus n (0-based) is on page n % 5; 0-4 are the V-Pots 1-2 of pages 1-5 (as they were when
+  // each page had one bus, so what was learned and set then still holds), 5-9 the V-Pots 3-4.
+  const SUMS = UF1_PAGES * 2;
+  const sumPlace = (n) => ({ page: n % UF1_PAGES, pair: Math.floor(n / UF1_PAGES) });
+  // The buses in the order the UF1 shows them: page 1's two, page 2's two, and so on.
+  const SUM_ORDER = Array.from({ length: SUMS }, (_, i) => (i % 2) * UF1_PAGES + Math.floor(i / 2));
+  // What a UF1 V-Pot's push can do to its bus's summing.
+  const SUM_ACTIONS = { power: 'Summing on/off', imp: 'Impedance', resetHr: 'Headroom to default', resetTrim: 'Trim to 0 dB' };
+  const DELAY_RANGES = [1, 0.1, 0.01];  // how much of LUNA's delay range a fader's full travel covers
+  // Which SSL V-MIDI ports a layer's UF8 units use (SSL UF8 User Guide, "SSL V-MIDI Ports").
+  // The device setting is one of these keys, or one device's name.
+  const LAYER_PORTS = { '': [5, 6, 7, 8], '@1': [1, 2, 3, 4], '@3': [9, 10, 11, 12] };
+  const NEAR = 2;                     // CC steps within which the UF8 and LUNA count as agreeing
+  const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
+  const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
+  const FEEDBACK_MS = 40;
+  const REBIND_MS = 150;
+  // LUNA's strip controls (docs/EVIDENCE.md, facts 26 and 134). A mono track has the `_mono`
+  // pair; `_left`/`_right` are matched for a stereo one.
+  const TRIM = /^input_trim_(mono|left|right)$/;
+  const PHASE = /^input_trim_invert_(mono|left|right)$/;
+
+  // What the eight tape keys do, on the tape machine of the track selected in LUNA.
+  const TAPE_KEYS = [
+    { n: 1, role: 'power', label: 'Tape on/off' },
+    { n: 2, role: 'type', label: 'Tape type' },
+    { n: 3, role: 'speed', label: 'IPS' },             // Head on an ATR-102
+    { n: 4, role: 'cal', label: 'CAL' },
+    { n: 5, role: 'open', label: 'ATR-102 controls' },
+    { n: 6, role: 'autocal', label: 'Auto Cal' },
+    { n: 7, role: 'noise', label: 'Noise' },
+    { n: 8, role: 'nab', label: 'NAB' },
+  ];
+  // The values a key steps through when the parameter lists them; any others are skipped.
+  const WANT = { type: ['250', '456', '900', 'gp9'], speed: ['off', '7.5', '15', '30'], cal: ['3', '6', '7.5', '9'], nab: ['nab', 'ccir'] };
+  // How a tape machine's parameters are recognised. Neither the SDK nor its snapshot of LUNA
+  // names them, so they are matched by what they are likely called (id or name, letters and
+  // digits only), most exact first. tapeReport() lists what LUNA really has.
+  const ROLES = {
+    type: [/^tapetype$/, /^tape$/, /^formula$/, /tapetype|tapeformula|formula/],
+    speed: [/^ips$/, /^(tape)?speed$/, /ips|speed/],
+    head: [/^head(width)?$/, /head/],
+    cal: [/^cal$/, /^cal(ibration)?(level)?$/, /^cal/],
+    autocal: [/^autocal(ibration)?$/, /autocal/],
+    noise: [/^noise$/, /^noise(enable|on|onoff|switch)$/, /noise/],
+    nab: [/^emphasis(eq)?$/, /emphasis/, /nab|ccir/],
+    open: [/^open$/, /^(open|show)(controls|panel)$/, /^(controls|panel)open$/],
+    power: [/^power$/, /^(tape)?(in|on|enable|enabled|onoff)$/],
+    sat: [/^saturation$/, /satur/],
+    level: [/^(input|inputlevel|level|drive|record|recordlevel)$/],
+    // The Utility row's track delay. LUNA's snapshot lists a track control `latency_offset`
+    // and nothing named delay, so both are tried.
+    delay: [/^(track)?delay$/, /^latencyoffset$/, /delay/],
+    // A summing console's knobs (UA's manuals: Headroom, Trim and, on Neve Summing, Impedance).
+    headroom: [/^(hr|headroom)$/, /headroom/],
+    sumTrim: [/^trim$/, /^(output|out|level)trim$/, /trim/],
+    imp: [/^(imp|impedance|z)$/, /imped/],
+  };
+  const SWITCHES = new Set(['autocal', 'noise', 'nab', 'open', 'power']);
+
+  const STRIP_KINDS = [['trim', 'trim'], ['reset', 'trim reset'], ['phase', 'phase'], ['sat', 'saturation']];
+  const SLOTS = [];
+  for (const [kind, text] of STRIP_KINDS) {
+    for (let i = 0; i < STRIPS; i++) SLOTS.push({ id: `${kind}${i + 1}`, kind, strip: i, paged: true, label: `Strip ${i + 1} ${text}` });
+  }
+  SLOTS.push(
+    { id: 'selTrim', kind: 'trim', strip: SELECTED, label: 'Selected track trim' },
+    { id: 'selPhase', kind: 'phase', strip: SELECTED, label: 'Selected track phase' },
+  );
+  for (const key of TAPE_KEYS) SLOTS.push({ id: `tape${key.n}`, kind: 'tape', tape: key, label: `Tape key ${key.n} (${key.label})` });
+  // The UF1: on each of its five pages, V-Pots 1-2 and their pushes work one bus's summing
+  // and V-Pots 3-4 and theirs another's. Each is learned as it is, so SSL 360 may tell the
+  // pages apart by channel or by CC number.
+  for (let n = 0; n < SUMS; n++) {
+    const { page, pair } = sumPlace(n);
+    const where = `UF1 page ${page + 1}: V-Pot`;
+    SLOTS.push(
+      { id: `sumHr${n + 1}`, kind: 'sumHr', sum: n, label: `${where} ${pair * 2 + 1} (summing headroom)` },
+      { id: `sumTrim${n + 1}`, kind: 'sumTrim', sum: n, label: `${where} ${pair * 2 + 2} (summing trim)` },
+      { id: `sumA${n + 1}`, kind: 'sumKey', sum: n, which: 0, label: `${where} ${pair * 2 + 1} push` },
+      { id: `sumB${n + 1}`, kind: 'sumKey', sum: n, which: 1, label: `${where} ${pair * 2 + 2} push` },
+      // The soft key above each of the two V-Pots: it edits nothing; it is learned so that its
+      // light can take the bus's colour (see labelSheet).
+      { id: `sumSa${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 1} (summing colour)` },
+      { id: `sumSb${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 2} (summing colour)` },
+    );
+  }
+  const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s]));
+
+  /** The number in a port's name ("SSL V-MIDI Port 6 Source" is '6'), else the whole name. */
+  const portOf = (name) => /Port\s*(\d+)/i.exec(name ?? '')?.[1] ?? String(name ?? '').replace(/\|/g, ' ');
+  /**
+   * A controller's name: `port` is from portOf, `channel` is 0-based as Luna.MidiInput reports
+   * it, and `number` is the CC number, or the program number of a program change (`pc`).
+   */
+  const keyOf = (port, channel, number, pc = false) => `${port}|${channel}:${pc ? 'p' : ''}${number}`;
+  const KEY = /^[^|]+\|\d+:p?\d+$/;
+  const parseKey = (key) => {
+    const at = key.lastIndexOf('|');
+    const [channel, number] = key.slice(at + 1).split(':');
+    const pc = number.startsWith('p');
+    return { port: key.slice(0, at), channel: Number(channel), pc, number: Number(pc ? number.slice(1) : number) };
+  };
+  const keyText = (key) => {
+    if (!key) return '';
+    const { port, channel, pc, number } = parseKey(key);
+    return `${/^\d+$/.test(port) ? `P${port}` : port} Ch ${channel + 1} ${pc ? 'PC' : 'CC'} ${number}`;
+  };
+  /** A control's 0..1 position as the 0..127 the UF8 would show for it. */
+  const toCc = (normalized) => Math.max(0, Math.min(127, Math.round((normalized ?? 0) * 127)));
+
+  // SSL 360's colour picker has twelve fixed colours; these are the hues they are taken to
+  // sit at (SSL publishes no values). LUNA's colours are packed ARGB (docs/QUICKSTART.md).
+  const SSL_COLOURS = ['White', 'Red', 'Green', 'Blue', 'Cyan', 'Magenta', 'Yellow', 'Orange', 'Purple', 'LightGreen', 'Pink', 'LightBlue'];
+  const SSL_HUES = [['Red', 0], ['Orange', 30], ['Yellow', 60], ['LightGreen', 90], ['Green', 120], ['Cyan', 180], ['LightBlue', 200], ['Blue', 240], ['Purple', 270], ['Magenta', 300], ['Pink', 330], ['Red', 360]];
+  const PALE = { Red: 'Pink', Magenta: 'Pink', Green: 'LightGreen', Blue: 'LightBlue' };
+  /** A LUNA colour as '#rrggbb' ('' when there is none). */
+  const hexOf = (argb) => (Number.isFinite(argb) ? `#${(argb & 0xffffff).toString(16).padStart(6, '0')}` : '');
+  /** The SSL 360 colour nearest a LUNA colour: by hue, a pale one taking the light version, a grey one White. */
+  const sslColour = (argb) => {
+    if (!Number.isFinite(argb)) return 'White';
+    const [r, g, b] = [(argb >>> 16) & 255, (argb >>> 8) & 255, argb & 255];
+    const max = Math.max(r, g, b);
+    const chroma = max - Math.min(r, g, b);
+    if (max < 40 || chroma / max < 0.2) return 'White';
+    const sixth = max === r ? (g - b) / chroma : max === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
+    const hue = (sixth * 60 + 360) % 360;
+    const [name] = SSL_HUES.reduce((best, next) => (Math.abs(next[1] - hue) < Math.abs(best[1] - hue) ? next : best));
+    return chroma / max < 0.5 ? PALE[name] ?? name : name;
+  };
+
+  /**
+   * The track the selected-track pair acts on, or undefined when the user has no track
+   * selected. session.focusedTrack falls back to the first visible track when nothing is
+   * selected; that would edit a track the user never picked, so it counts only when the
+   * selection actually names it.
+   */
+  function selectedTrack(session) {
+    const track = session.focusedTrack.value;
+    if (!track) return undefined;
+    const context = session.context;
+    const selected = context.selectionTracks.value ?? [];
+    const picked = context.lastSelectedTrack.value === track.id || selected.includes(track.id);
+    return picked ? track : undefined;
+  }
+
+  /**
+   * The channel selected in LUNA for the tape keys: the selected track, or else the selected
+   * bus (an ATR-102 sits on a bus or the Main track).
+   */
+  function selectedChannel(session) {
+    const track = selectedTrack(session);
+    if (track) return track;
+    const context = session.context;
+    const ids = [context.lastSelectedTrack.value, ...(context.selectionTracks.value ?? [])].filter(Boolean);
+    return session.buses.items.find((bus) => ids.includes(bus.id));
+  }
+
+  const nameOf = (channel) => channel.name.value ?? channel.id;
+  const norm = (text) => String(text ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  /** A step's display text as WANT lists it: "+7.5 dB" and "7.5 IPS" are both '7.5'. */
+  const stepName = (text) => String(text ?? '').toLowerCase().replace(/ips|db|[\s+"]/g, '');
+
+  /** The parameter among `controls` that plays `role`, or undefined. */
+  function findRole(controls, role) {
+    const pool = SWITCHES.has(role) ? controls.filter((c) => c.discrete.value !== false) : controls;
+    for (const pattern of ROLES[role]) {
+      const hit = pool.find((c) => pattern.test(norm(c.id)) || pattern.test(norm(c.name.value)));
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  /**
+   * Move a stepped parameter to its next value, wrapping; with `want`, only through the steps
+   * it names when the parameter lists at least two of them. False when it has no steps.
+   */
+  async function stepControl(control, want) {
+    const reals = control.realValues.value ?? [];
+    const names = (control.displayValues.value ?? []).map(String);
+    const count = Math.max(reals.length, names.length, control.discrete.value ? (control.numSteps.value ?? 0) : 0);
+    if (count < 2) return false;
+    let at = reals.findIndex((real) => real === control.real.value);
+    if (at < 0) at = names.indexOf(String(control.display.value));
+    if (at < 0) at = Math.round((control.normalized.value ?? 0) * (count - 1));
+    let allowed = Array.from({ length: count }, (_, i) => i);
+    if (want && names.length === count) {
+      const named = allowed.filter((i) => want.includes(stepName(names[i])));
+      if (named.length >= 2) allowed = named;
+    }
+    const next = allowed.find((i) => i > at) ?? allowed[0];
+    // A stepped parameter's real value is its step's own number (docs/EVIDENCE.md, fact 142).
+    if (reals.length === count) await control.real.set(reals[next]);
+    else await control.normalized.set(next / (count - 1));
+    return true;
+  }
+
+  /**
+   * Whether a trim message may write. The UF8 sends absolute values and (as far as SSL
+   * documents) is not told LUNA's, so in `pickup` mode a control does nothing until it
+   * reaches the trim's current position; then it holds on until the move ends.
+   *
+   * @param active   a move on this control is already under way
+   * @param previous the last value the UF8 sent for this controller, if any
+   * @param target   the trim's current position, 0..127
+   */
+  function takesOver({ mode, active, previous, value, target }) {
+    if (mode === 'jump' || active) return true;
+    if (Math.abs(value - target) <= NEAR) return true;
+    if (previous === undefined) return false;
+    if (Math.abs(previous - target) <= NEAR) return true;       // it already agreed with LUNA
+    return (previous - target) * (value - target) < 0;           // it just passed LUNA's value
+  }
+
+  const emptyStrip = () => ({ track: undefined, trim: [], phase: [], sat: [], delay: [], slot: undefined });
+  const emptySum = () => ({ channel: undefined, slot: undefined, plugin: '', params: [], hr: undefined, trim: undefined, imp: undefined });
+  const emptyDeck = () => ({ channel: undefined, slot: undefined, kind: '', roles: {}, slotParams: [], machine: null });
+
+  class Surface {
+    /**
+     * @param options.storage  `{ getItem, setItem }` (localStorage) for the settings; optional
+     * @param options.idleMs   quiet time after which a knob or fader move counts as finished
+     * @param options.now      clock in ms, for tests
+     */
+    constructor(options = {}) {
+      this.storage = options.storage;
+      this.idleMs = options.idleMs ?? 400;
+      this.now = options.now ?? (() => Date.now());
+      this.settings = Surface.clean({});
+      this.restore();
+      this.listeners = new Set();
+      this.queue = Promise.resolve();
+      this.session = undefined;
+      this.page = 0;                 // the UF8's MIDI CC page, 0-based; TAPE_PAGE is the tape page
+      this.stripPage = 0;            // the last page of strips shown
+      this.start = 0;                // index of the track the first strip shows
+      this.total = 0;
+      this.sums = Array.from({ length: SUMS }, emptySum);   // the bus each pair of UF1 V-Pots works (see SUMS)
+      this.sumPage = -1;             // the UF1 page last used
+      this.buses = [];               // every bus that can carry summing, for the panel and the report
+      this.strips = Array.from({ length: STRIPS + 1 }, emptyStrip);
+      this.deck = emptyDeck();       // the selected channel's tape machine, for the tape keys
+      this.loaded = new WeakMap();   // track or bus -> its controls and tape slot being loaded
+      this.machines = new Map();     // tape machine uid -> what was found under tape_machines
+      this.gestures = new Map();     // slot id -> the knob or fader move under way
+      this.closing = new Set();      // moves being released
+      this.heard = new Map();        // controller key -> last value the UF8 sent
+      this.assumed = new Map();      // controller key -> value the UF8 is believed to show
+      this.sent = new Map();         // controller key -> { value, at } last sent to the UF8
+      this.offsets = new Map();      // controller key -> steps added to what it sends, after a trim reset
+      this.learned = new Map();      // controller key -> when it last spoke after being learned
+      this.waiting = new Map();      // slot id -> 'up' | 'down': which way to turn to pick up
+      this.learning = null;          // { ids: slot ids still to learn, all: every id of the run, taken: keys learned, clash }
+      this.activity = '';            // the last message heard, for the panel
+      this.notice = '';
+      this.error = '';
+      this.listening = [];           // the MIDI devices being heard
+      this.listeningTo = '';
+      this.stops = [];
+      this.sessionOffs = [];
+      this.stripOffs = [];
+      this.idleWaiters = [];
+      this.feedbackTimer = null;
+      this.backupTimer = null;
+      this.rebindTimer = null;
+    }
+
+    // ---- settings -------------------------------------------------------------------------
+
+    /** Settings as saved, with anything unreadable dropped; undefined when `saved` is not settings. */
+    static clean(saved) {
+      if (!saved || typeof saved !== 'object') return undefined;
+      const map = {};
+      for (const [id, key] of Object.entries(saved.map ?? {})) {
+        if (SLOT[id] && KEY.test(String(key))) map[id] = String(key);
+      }
+      return {
+        map,
+        mode: saved.mode === 'jump' ? 'jump' : 'pickup',
+        keys: saved.keys === 'momentary' ? 'momentary' : 'latching',
+        feedback: saved.feedback === true,
+        device: typeof saved.device === 'string' ? saved.device : '',
+        units: saved.units === 1 ? 1 : 2,
+        // Page 5's faders set track delay; this is how much of LUNA's range their travel covers.
+        delayRange: DELAY_RANGES.includes(saved.delayRange) ? saved.delayRange : 1,
+        // The bus each pair of UF1 V-Pots works (see SUMS), by name ('' picks the next bus that
+        // has summing). Five names, from when each page had one bus, are the V-Pots 1-2.
+        summing: Array.from({ length: SUMS }, (_, i) => (typeof saved.summing?.[i] === 'string' ? saved.summing[i] : '')),
+        // What the pushes of a pair of UF1 V-Pots do: the first's (V-Pots 1 and 3), the second's (2 and 4).
+        sumKeys: [0, 1].map((i) => (SUM_ACTIONS[saved.sumKeys?.[i]] ? saved.sumKeys[i] : ['power', 'imp'][i])),
+      };
+    }
+
+    restore() {
+      try {
+        const saved = Surface.clean(JSON.parse(this.storage?.getItem(`${ID}.settings`) ?? 'null'));
+        if (saved) this.settings = saved;
+      } catch {
+        // Unreadable settings: start from the defaults.
+      }
+    }
+
+    save() {
+      try {
+        this.storage?.setItem(`${ID}.settings`, JSON.stringify(this.settings));
+      } catch {
+        // Storage refused; the settings last until the page reloads.
+      }
+      this.backupSoon();
+    }
+
+    /**
+     * Change `mode` ('pickup' | 'jump'), `keys` ('latching' | 'momentary'), `feedback` or
+     * `units` (1 | 2 UF8s: 8 or 16 strips, and as many tracks to a page).
+     */
+    configure(change) {
+      this.settings = Surface.clean({ ...this.settings, ...change });
+      this.save();
+      if (this.settings.feedback) this.scheduleFeedback();
+      this.notify();
+      if ('units' in change || 'summing' in change) return this.rebind();
+      return Promise.resolve();
+    }
+
+    /** How many strips are in use: eight for each UF8. */
+    get count() {
+      return this.settings.units === 2 ? STRIPS : UNIT;
+    }
+
+    /** The settings as text, to keep and give back to importSettings after a reinstall. */
+    exportSettings() {
+      return JSON.stringify(this.settings);
+    }
+
+    /** Take settings from exportSettings' text. False when the text is not settings. */
+    importSettings(text) {
+      let saved;
+      try {
+        saved = Surface.clean(JSON.parse(text));
+      } catch {
+        saved = undefined;
+      }
+      if (!saved) return false;
+      this.settings = saved;
+      this.save();
+      this.listen();
+      void this.rebind();
+      return true;
+    }
+
+    // Installing a new version of the Add On starts it with empty web storage, which would
+    // mean learning every control again. So the settings are also kept in the LUNA session
+    // (session.storage), and taken back from it when this install has learned nothing.
+
+    backupSoon() {
+      if (!this.session || this.backupTimer !== null) return;
+      this.backupTimer = setTimeout(() => {
+        this.backupTimer = null;
+        this.enqueue(() => this.backupNow()).catch(() => {});
+      }, 300);
+    }
+
+    async sessionStore() {
+      const store = this.session.storage.context(ID);
+      await store.load();
+      return store;
+    }
+
+    async backupNow() {
+      if (!this.session) return;
+      try {
+        const store = await this.sessionStore();
+        const kept = store.value('backup', 'settings').value;
+        if (!Object.keys(this.settings.map).length) {
+          // Nothing learned: a fresh install must not wipe the copy; "clear all" removes it.
+          if (kept !== undefined && this.cleared) await store.remove('backup');
+          this.cleared = false;
+          return;
+        }
+        if (JSON.stringify(kept) === JSON.stringify(this.settings)) return;
+        if (kept === undefined) await store.add('backup', 'settings', this.settings);
+        else await store.set('backup', 'settings', this.settings);
+      } catch {
+        // A LUNA without session storage: the settings live in web storage only.
+      }
+    }
+
+    async restoreFromSession() {
+      if (!this.session || Object.keys(this.settings.map).length) return;
+      try {
+        const store = await this.sessionStore();
+        const saved = Surface.clean(store.value('backup', 'settings').value);
+        if (!saved || !Object.keys(saved.map).length) return;
+        this.settings = saved;
+        this.notice = 'Learned controls were restored from this session.';
+        try {
+          this.storage?.setItem(`${ID}.settings`, JSON.stringify(this.settings));
+        } catch {
+          // Kept for this run only.
+        }
+        this.listen();
+      } catch {
+        // Nothing to restore.
+      }
+    }
+
+    // ---- listeners ------------------------------------------------------------------------
+
+    onChange(listener) {
+      this.listeners.add(listener);
+      return () => this.listeners.delete(listener);
+    }
+
+    notify() {
+      for (const listener of [...this.listeners]) listener();
+    }
+
+    fail(error) {
+      this.error = error?.message ?? String(error);
+      this.notify();
+    }
+
+    /** Run `work` after everything queued before it, so messages are handled in order. */
+    enqueue(work) {
+      const run = this.queue.then(work);
+      this.queue = run.catch((e) => this.fail(e));
+      return run;
+    }
+
+    // ---- MIDI device ----------------------------------------------------------------------
+
+    /** Start hearing the UF8 through LUNA. Call once after connecting. */
+    async attach(luna) {
+      this.luna = luna;
+      this.midiIn = new Luna.MidiInput(luna);
+      this.midiOut = new Luna.SendMidi(luna);
+      await luna.midiDevices.watch().ready;
+      // Also fires once a new device's name and ports arrive, just after the device itself.
+      this.devicesOff = luna.midiDevices.onChange(() => this.listen());
+      this.listen();
+    }
+
+    /** MIDI devices LUNA lists that have a MIDI in. */
+    devices() {
+      return this.luna ? this.luna.midiDevices.items.filter((d) => d.isPhysical && d.inputPort) : [];
+    }
+
+    /**
+     * The devices to hear: every port of a layer's UF8 units (Layer 2's unless the settings
+     * name another layer), or the one device the settings name.
+     */
+    chosenDevices() {
+      const devices = this.devices();
+      const ports = LAYER_PORTS[this.settings.device];
+      if (!ports) return devices.filter((d) => d.name.value === this.settings.device);
+      return devices.filter((d) => {
+        const port = /V-MIDI Port\s*(\d+)\b/i.exec(d.name.value ?? '')?.[1];
+        return port !== undefined && ports.includes(Number(port));
+      });
+    }
+
+    /** '' or '@1' / '@3' for a layer's ports, or one device's name (uids change when LUNA restarts). */
+    setDevice(name) {
+      this.settings.device = name;
+      this.save();
+      this.listen();
+    }
+
+    /**
+     * Where values for the controller on `port` go: that device's own MIDI out, or, when LUNA
+     * lists the port's two ends apart ("... Source" and "... Destination"), the other end.
+     */
+    outputDevice(port) {
+      const device = this.listening.find((d) => portOf(d.name.value) === port);
+      if (!device) return undefined;
+      if (device.outputPort) return device;
+      const name = device.name.value ?? '';
+      const twin = name.replace(/source/i, 'Destination');
+      if (twin === name) return undefined;
+      return this.luna.midiDevices.items.find((d) => d.name.value === twin && d.outputPort);
+    }
+
+    listen() {
+      if (!this.midiIn) return;
+      const devices = this.chosenDevices();
+      const paths = devices.map((d) => d.inputPort.path).sort().join('\n');
+      if (paths === this.listeningTo) return this.notify();
+      for (const stop of this.stops.splice(0)) stop();
+      this.listeningTo = paths;
+      this.listening = devices;
+      this.heard.clear();
+      this.assumed.clear();
+      this.offsets.clear();
+      for (const device of devices) {
+        const port = portOf(device.name.value);
+        this.stops.push(this.midiIn.listen(device, (message) => {
+          if (message.type === 'controlChange') this.receive(port, message.channel, message.data1, message.data2).catch(() => {});
+          else if (message.type === 'programChange') this.receive(port, message.channel, message.data1, 127, true).catch(() => {});
+          else {
+            // Anything else is only shown, so the panel tells what a key really sends.
+            this.activity = `${/^\d+$/.test(port) ? `P${port}` : port} Ch ${message.channel + 1} ${message.type} ${message.data1} ${message.data2}`;
+            this.notify();
+          }
+        }));
+      }
+      this.scheduleFeedback();
+      this.notify();
+    }
+
+    // ---- session, page and strips ---------------------------------------------------------
+
+    /** Follow `session` (or none). Resolves once the strips are bound. */
+    setSession(session) {
+      for (const off of this.sessionOffs.splice(0)) off();
+      this.session = session;
+      this.machines.clear();
+      this.notice = '';
+      if (session) {
+        const rebind = () => void this.rebind();
+        this.sessionOffs.push(
+          session.tracks.onChange(rebind),
+          session.buses.onChange(rebind),
+          session.focusedTrack.onChange(rebind),
+          session.context.lastSelectedTrack.onChange(rebind),
+          session.context.selectionTracks.onChange(rebind),
+        );
+      }
+      return this.enqueue(async () => {
+        await this.restoreFromSession();
+        await this.bindNow();
+        this.backupSoon();
+      });
+    }
+
+    rebind() {
+      return this.enqueue(() => this.bindNow());
+    }
+
+    /**
+     * Bind again shortly. A tape machine arrives in pieces (the slot's plugin, then its
+     * parameters, then their names), so this waits for them to stop coming.
+     */
+    rebindSoon() {
+      clearTimeout(this.rebindTimer);
+      this.rebindTimer = setTimeout(() => {
+        this.rebindTimer = null;
+        void this.rebind();
+      }, REBIND_MS);
+    }
+
+    /** Load a track's or bus's strip controls and, when it has one, its tape slot's parameters. */
+    async loadChannel(channel) {
+      await channel.controls.load();
+      try {
+        await channel.effects.load();
+        await channel.effects.byId('tape')?.controls.load();
+        await channel.effects.byId('bus_input')?.controls.load();
+      } catch {
+        // No tape slot to read: the strip has no saturation and the tape keys find nothing.
+      }
+    }
+
+    async ready(channel) {
+      if (!this.loaded.has(channel)) this.loaded.set(channel, this.loadChannel(channel));
+      try {
+        await this.loaded.get(channel);
+      } catch (e) {
+        this.loaded.delete(channel);
+        throw e;
+      }
+    }
+
+    /** A track's tape slot and the id of the machine in it, '' while it is empty. */
+    tapeSlot(channel) {
+      const slot = channel.effects.byId('tape');
+      return { slot, plugin: slot ? (slot.pluginId.value ?? '') : '' };
+    }
+
+    async utility(track) {
+      await this.ready(track);
+      const items = track.controls.items;
+      const { slot, plugin } = this.tapeSlot(track);
+      const params = slot ? slot.params : [];
+      // The track's own tape level: LUNA shows it as the Saturation knob.
+      const sat = findRole(params, 'sat') ?? findRole(items, 'sat') ?? findRole(params.filter((c) => c.discrete.value === false), 'level');
+      const delay = findRole(items.filter((c) => c.discrete.value !== true), 'delay');
+      return {
+        track, slot, plugin,
+        trim: items.filter((c) => TRIM.test(c.id)),
+        phase: items.filter((c) => PHASE.test(c.id)),
+        sat: sat ? [sat] : [],
+        delay: delay ? [delay] : [],
+      };
+    }
+
+    /**
+     * A bus's summing console: LUNA puts it in the bus's `bus_input` slot (docs/EVIDENCE.md,
+     * fact 127). Its parameters are not documented, so the knobs are matched by likely name.
+     */
+    summingOf(bus) {
+      const slot = bus.effects.byId('bus_input')
+        ?? bus.effects.items.find((e) => /summing/i.test(`${e.pluginId.value ?? ''} ${e.pluginName.value ?? ''}`));
+      const plugin = slot ? (slot.pluginId.value ?? '') : '';
+      const params = slot && plugin ? slot.params : [];
+      return {
+        channel: bus, slot, plugin, params,
+        hr: findRole(params, 'headroom') ?? findRole(bus.controls.items, 'headroom'),
+        trim: findRole(params.filter((c) => c.discrete.value !== true), 'sumTrim'),
+        imp: findRole(params, 'imp'),
+      };
+    }
+
+    /**
+     * The bus each pair of UF1 V-Pots works. A pair the user gave a bus (by name, so it holds
+     * in every session made from the same template) gets that bus, or nothing when the
+     * session has no bus of that name, so the pair never works a bus it was not given. The
+     * others take, page by page, the buses that have a summing console: Main first, then the rest.
+     */
+    async sumsOf(session) {
+      if (!session) return { sums: Array.from({ length: SUMS }, emptySum), buses: [] };
+      const mixes = session.buses.items.filter((bus) => bus.isMaster || !bus.busType.value || bus.busType.value === 'aux');
+      const ordered = [...mixes.filter((bus) => bus.isMaster), ...mixes.filter((bus) => !bus.isMaster)];
+      const buses = [];
+      for (const bus of ordered) {
+        try {
+          await this.ready(bus);
+          buses.push(this.summingOf(bus));
+        } catch (e) {
+          this.fail(e);
+        }
+      }
+      const named = this.settings.summing.map((name) => (name ? buses.find((b) => nameOf(b.channel) === name) : undefined));
+      const free = buses.filter((b) => b.plugin && !named.includes(b));
+      const sums = Array.from({ length: SUMS }, emptySum);
+      for (const n of SUM_ORDER) sums[n] = named[n] ?? (this.settings.summing[n] ? emptySum() : free.shift() ?? emptySum());
+      return { sums, buses };
+    }
+
+    /**
+     * What is under `/sessions/<s>/tape_machines` for the machine `channel` is assigned to.
+     * LUNA keeps tape type, speed and calibration on the machine (A to D), shared by every
+     * track on it. The SDK has no class for that node, so it is read as it is found: the
+     * machine whose node names the track's `tape_machine_uid`, and every `controls` folder
+     * below it.
+     */
+    async machineOf(channel) {
+      const info = { uid: null, path: '', controls: [], note: '', tree: null };
+      try {
+        const reply = await this.luna.raw.get(channel.path, { propfilter: ['tape_machine_uid'], flatvalue: true, children: false, commands: false });
+        info.uid = reply?.properties?.tape_machine_uid ?? null;
+      } catch (e) {
+        info.note = `tape_machine_uid: ${e?.code ?? e?.message ?? e}`;
+      }
+      const cached = this.machines.get(String(info.uid));
+      if (cached) return cached;
+      const base = `${this.session.path}/tape_machines`;
+      try {
+        info.tree = await this.luna.raw.get(base, { levels: 4, flatvalue: true, commands: false });
+      } catch (e) {
+        info.note = `tape_machines: ${e?.code ?? e?.message ?? e}`;
+        return info;
+      }
+      const machines = info.tree?.children ?? [];
+      const names = (node) => node.path === info.uid || Object.values(node.properties ?? {}).includes(info.uid);
+      const machine = (info.uid ? machines.find(names) : undefined) ?? (machines.length === 1 ? machines[0] : undefined);
+      if (!machine) {
+        info.note = machines.length ? 'cannot tell which tape machine this track uses' : 'no tape machines listed';
+        return info;
+      }
+      info.path = `${base}/${machine.path}`;
+      const folders = [];
+      const walk = (node, path) => {
+        for (const child of node.children ?? []) {
+          if (child.path === 'controls') folders.push(`${path}/controls`);
+          else walk(child, `${path}/${child.path}`);
+        }
+      };
+      walk(machine, info.path);
+      for (const folder of folders) {
+        try {
+          const controls = new Luna.Controls(this.luna, folder);
+          await controls.load();
+          info.controls.push(...controls.items.filter((c) => c.initialized.value !== null));
+        } catch (e) {
+          info.note = `${folder}: ${e?.code ?? e?.message ?? e}`;
+        }
+      }
+      this.machines.set(String(info.uid), info);
+      return info;
+    }
+
+    /** The tape machine of `channel`: its tape slot, and each key's parameter where one is found. */
+    async deckOf(channel) {
+      if (!channel) return emptyDeck();
+      await this.ready(channel);
+      const { slot, plugin } = this.tapeSlot(channel);
+      const slotParams = slot ? slot.params : [];
+      const roles = {};
+      const fill = (controls) => {
+        for (const role of ['type', 'speed', 'head', 'cal', 'autocal', 'noise', 'nab', 'open', 'power']) roles[role] ??= findRole(controls, role);
+      };
+      fill(slotParams);
+      let machine = null;
+      // The slot's own parameters come first; the shared machine is read only for what is missing.
+      if (!roles.type || !roles.cal || !(roles.speed || roles.head)) {
+        machine = await this.machineOf(channel);
+        fill(machine.controls);
+      }
+      const name = `${plugin} ${slot?.pluginName.value ?? ''}`;
+      return { channel, slot, plugin, kind: /atr|ampex/i.test(name) ? 'atr' : '', roles, slotParams, machine };
+    }
+
+    /** The first track a page's strips show: page 1 starts at track 1, page 2 one page of strips later. */
+    pageStart(page = this.page) {
+      return page * this.count;
+    }
+
+    async bindNow() {
+      const session = this.session;
+      const tracks = session ? session.visibleTracks : [];
+      this.total = tracks.length;
+      const count = this.count;
+      // Page 5's faders set track delay. That page has no tracks of its own, so its strips
+      // show the page of strips holding the track selected in LUNA (the track the tape keys
+      // work), or the page of strips last shown when no track is selected.
+      let start = this.pageStart();
+      if (this.page >= PAGES) {
+        const selected = session ? selectedTrack(session) : undefined;
+        const at = selected ? tracks.findIndex((t) => t.id === selected.id) : -1;
+        start = (at >= 0 ? Math.floor(at / count) : this.stripPage) * count;
+      }
+      const wanted = [];
+      for (let i = 0; i < STRIPS; i++) wanted.push(i < count ? tracks[start + i] : undefined);
+      wanted.push(session ? selectedTrack(session) : undefined);
+      const strips = [];
+      for (const track of wanted) {
+        try {
+          strips.push(track ? await this.utility(track) : emptyStrip());
+        } catch (e) {
+          strips.push({ ...emptyStrip(), track });
+          this.fail(e);
+        }
+      }
+      let deck = emptyDeck();
+      try {
+        deck = await this.deckOf(session ? selectedChannel(session) : undefined);
+      } catch (e) {
+        this.fail(e);
+      }
+      let sums = Array.from({ length: SUMS }, emptySum);
+      let buses = [];
+      try {
+        ({ sums, buses } = await this.sumsOf(session));
+      } catch (e) {
+        this.fail(e);
+      }
+      if (session !== this.session) return;         // a newer setSession is queued behind this
+      // A move whose knob or fader now works another control (its strip shows another track,
+      // its page another bus) is over.
+      const now = (id) => {
+        const [, kind, n] = /^([a-zA-Z]+?)(\d*)$/.exec(id);
+        if (kind === 'selTrim') return strips[SELECTED].trim[0];
+        if (kind === 'sumHr') return sums[n - 1].hr;
+        if (kind === 'sumTrim') return sums[n - 1].trim;
+        return strips[n - 1]?.[kind]?.[0];
+      };
+      for (const [id, gesture] of [...this.gestures]) {
+        if (now(id) !== gesture.controls[0]) await this.finish(id);
+      }
+      for (const off of this.stripOffs.splice(0)) off();
+      this.strips = strips;
+      this.start = start;
+      this.deck = deck;
+      this.sums = sums;
+      this.buses = buses;
+      this.waiting.clear();
+      const changed = () => this.changed();
+      const seen = new Set();
+      // A tape machine put on a track, or taken off it, changes what the strip can reach.
+      const follow = (channel, slot, plugin) => {
+        if (!channel || seen.has(channel)) return;
+        seen.add(channel);
+        this.stripOffs.push(channel.name.onChange(changed));
+        this.stripOffs.push(channel.controls.onChange(() => void this.rebind()));
+        if (!slot) return;
+        const reload = () => {
+          if ((slot.pluginId.value ?? '') !== plugin) this.loaded.delete(channel);
+          this.rebindSoon();
+        };
+        this.stripOffs.push(slot.pluginId.onChange(reload), slot.controls.onChange(reload), slot.in.onChange(changed));
+      };
+      for (const strip of strips) {
+        follow(strip.track, strip.slot, strip.plugin);
+        for (const control of [...strip.trim, ...strip.sat, ...strip.delay]) {
+          this.stripOffs.push(control.normalized.onChange(changed), control.display.onChange(changed));
+        }
+        for (const control of strip.phase) this.stripOffs.push(control.real.onChange(changed));
+      }
+      follow(deck.channel, deck.slot, deck.plugin);
+      for (const control of Object.values(deck.roles)) {
+        if (control) this.stripOffs.push(control.display.onChange(changed));
+      }
+      // Summing put on a bus, taken off it or swapped for another changes what a UF1 page reaches.
+      for (const bus of buses) {
+        const { channel, slot, plugin } = bus;
+        this.stripOffs.push(channel.name.onChange(() => this.rebindSoon()));
+        if (!slot) {
+          this.stripOffs.push(channel.effects.onChange(() => {
+            this.loaded.delete(channel);
+            this.rebindSoon();
+          }));
+          continue;
+        }
+        const reload = () => {
+          if ((slot.pluginId.value ?? '') !== plugin) this.loaded.delete(channel);
+          this.rebindSoon();
+        };
+        this.stripOffs.push(slot.pluginId.onChange(reload), slot.controls.onChange(reload), slot.in.onChange(changed));
+        for (const control of [bus.hr, bus.trim, bus.imp]) {
+          if (control) this.stripOffs.push(control.normalized.onChange(changed), control.display.onChange(changed));
+        }
+      }
+      this.changed();
+    }
+
+    /** Something a strip shows changed in LUNA. */
+    changed() {
+      this.scheduleFeedback();
+      this.notify();
+    }
+
+    /**
+     * Show page `page` (0-3 strips, TAPE_PAGE the tape keys). The UF8 does this by itself: a
+     * control that arrives on another page's channel switches to that page before it acts.
+     */
+    setPage(page) {
+      return this.enqueue(() => this.setPageNow(page));
+    }
+
+    async setPageNow(page) {
+      const next = Math.max(0, Math.min(PAGE_COUNT - 1, Math.trunc(page) || 0));
+      if (next === this.page) return;
+      this.page = next;
+      if (next < PAGES) this.stripPage = next;
+      await this.bindNow();
+    }
+
+    /** Read the selected channel's tape machine again, as after assigning one in LUNA. */
+    rescanTape() {
+      this.machines.clear();
+      const channel = this.deck.channel;
+      if (channel) this.loaded.delete(channel);
+      return this.rebind();
+    }
+
+    // ---- learning -------------------------------------------------------------------------
+
+    /**
+     * Learn controllers for `ids`, in order: each controller the UF8 moves next is given to
+     * the next slot. A controller already learned in this run is skipped, since a knob keeps
+     * sending while it turns. One that belongs to a slot outside the run is refused rather
+     * than taken from it: two UF8s on one port send the same numbers until SSL 360 is told
+     * otherwise, and learning the second must not quietly undo the first.
+     *
+     * Strip controls are learned with the UF8 on page 1; tape keys on page 5.
+     */
+    learn(ids) {
+      const list = ids.filter((id) => SLOT[id]);
+      this.learning = list.length ? { ids: list, all: new Set(list), taken: new Set(), clash: null } : null;
+      this.notify();
+    }
+
+    cancelLearn() {
+      this.learning = null;
+      this.notify();
+    }
+
+    /** Forget one slot's controller, or every slot's. */
+    forget(id) {
+      if (id) delete this.settings.map[id];
+      else {
+        this.settings.map = {};
+        this.cleared = true;
+      }
+      this.save();
+      this.notify();
+    }
+
+    /**
+     * The slot outside `run` that `key` would collide with were `slot` to learn it. A strip
+     * control owns its controller on four channels, one for each page of strips, so two strip
+     * controls collide when those ranges overlap, and a selected-track control must stay out
+     * of them. A tape key may sit where page 5 puts a strip's control, since strips rest there.
+     */
+    clashWith(slot, key, run) {
+      const at = parseKey(key);
+      for (const other of SLOTS) {
+        const theirs = this.settings.map[other.id];
+        if (!theirs || run.has(other.id)) continue;
+        const base = parseKey(theirs);
+        if (base.port !== at.port || base.pc !== at.pc || base.number !== at.number) continue;
+        const ahead = at.channel - base.channel;         // how far `key` is above the other's
+        let hit;
+        if (slot.paged && other.paged) hit = Math.abs(ahead) < PAGES;
+        else if (slot.paged) hit = -ahead >= 0 && -ahead < (other.kind === 'tape' ? PAGES : PAGE_COUNT);
+        else if (other.paged) hit = ahead >= 0 && ahead < (slot.kind === 'tape' ? PAGES : PAGE_COUNT);
+        else hit = ahead === 0;
+        if (hit) return other;
+      }
+      return undefined;
+    }
+
+    learnKey(key) {
+      const run = this.learning;
+      if (run.taken.has(key)) return 'learn-repeat';
+      const slot = SLOT[run.ids[0]];
+      // A key that sends a program change has no position: it cannot be a knob or fader.
+      if (parseKey(key).pc && ['trim', 'sat', 'sumHr', 'sumTrim'].includes(slot.kind)) return 'learn-skip';
+      const clash = this.clashWith(slot, key, run.all);
+      if (clash) {
+        run.clash = { key, owner: clash.id };
+        this.notify();
+        return 'learn-clash';
+      }
+      run.clash = null;
+      const id = run.ids.shift();
+      const owner = SLOTS.find((s) => this.settings.map[s.id] === key);
+      if (owner) delete this.settings.map[owner.id];
+      this.settings.map[id] = key;
+      run.taken.add(key);
+      this.learned.set(key, this.now());
+      if (!run.ids.length) {
+        this.learning = null;
+        for (const taken of run.taken) this.learned.set(taken, this.now());
+      }
+      this.save();
+      this.notify();
+      return 'learned';
+    }
+
+    // ---- messages from the UF8 ------------------------------------------------------------
+
+    /**
+     * What `key` is: `fixed`, the selected-track control or tape key learned as exactly this
+     * controller, and `paged`, the strip control it is on some page (the same port and number,
+     * 0 to 4 channels above where it was learned on page 1) with that `page`.
+     */
+    resolve(key) {
+      const map = this.settings.map;
+      const fixed = SLOTS.find((s) => !s.paged && map[s.id] === key);
+      const at = parseKey(key);
+      let paged;
+      for (const slot of SLOTS) {
+        if (!slot.paged || !map[slot.id]) continue;
+        const base = parseKey(map[slot.id]);
+        if (base.port !== at.port || base.pc !== at.pc || base.number !== at.number) continue;
+        const page = at.channel - base.channel;
+        if (page < 0 || page >= PAGE_COUNT) continue;
+        if (!paged || page < paged.page) paged = { slot, page };
+      }
+      return { fixed, paged };
+    }
+
+    /**
+     * One message from the UF8: a controller change, or with `pc` a program change (a key
+     * that sends one has no value; it counts as pressed). Resolves to what it did: 'trim',
+     * 'sat', 'reset', 'phase', 'tape', 'tape-page', 'learned', 'pickup' (waiting for the
+     * control to reach LUNA's value), or why nothing happened.
+     */
+    receive(port, channel, number, value, pc = false) {
+      return this.enqueue(() => this.handle(port, channel, number, value, pc));
+    }
+
+    pressed(value, pc) {
+      return pc || this.settings.keys !== 'momentary' || value > 0;
+    }
+
+    async handle(port, channel, number, value, pc) {
+      const key = keyOf(port, channel, number, pc);
+      const echo = this.sent.get(key);
+      if (echo && echo.value === value && this.now() - echo.at < ECHO_MS) return 'echo';
+      const before = this.heard.get(key);
+      this.heard.set(key, value);
+      this.assumed.set(key, value);
+      this.activity = pc ? keyText(key) : `${keyText(key)} = ${value}`;
+
+      if (this.learning) return this.learnKey(key);
+      // The control that was just learned is usually still moving: let it come to rest.
+      const learnedAt = this.learned.get(key);
+      if (learnedAt !== undefined) {
+        if (this.now() - learnedAt < LEARN_HOLD_MS) {
+          this.learned.set(key, this.now());
+          return 'learn-repeat';
+        }
+        this.learned.delete(key);
+      }
+
+      const { fixed, paged } = this.resolve(key);
+      if (!fixed && !paged) {
+        this.notify();
+        return 'unmapped';
+      }
+      // The channel a strip control arrives on is the page the UF8 is showing: follow it.
+      if (paged && (!fixed || paged.page === TAPE_PAGE)) await this.setPageNow(paged.page);
+      const slot = fixed ?? paged.slot;
+      if (!fixed && paged.page === TAPE_PAGE) {
+        // On page 5 the faders set track delay; the other strip controls rest.
+        const strip = this.strips[slot.strip];
+        if (slot.kind !== 'sat' || pc) {
+          this.notify();
+          return 'tape-page';
+        }
+        if (!strip.track) {
+          this.notify();
+          return 'no-track';
+        }
+        if (!strip.delay.length) return 'no-control';
+        return this.move(`delay${slot.strip + 1}`, 'delay', strip.delay, before, value, this.settings.delayRange);
+      }
+      if (slot.kind === 'tape') {
+        if (!this.pressed(value, pc)) return 'release';
+        return this.pressTape(slot.tape);
+      }
+      if (slot.sum !== undefined) return this.handleSum(slot, key, before, value, pc);
+      const strip = this.strips[slot.strip];
+      if (!strip.track) {
+        this.notify();
+        return 'no-track';
+      }
+      if (slot.kind === 'phase') {
+        if (!this.pressed(value, pc)) return 'release';
+        if (!strip.phase.length) return 'no-control';
+        await this.invert(strip);
+        return 'phase';
+      }
+      if (slot.kind === 'reset') {
+        if (!this.pressed(value, pc)) return 'release';
+        if (!strip.trim.length) return 'no-control';
+        await this.resetTrim(slot.strip);
+        return 'reset';
+      }
+      if (pc) return 'no-value';
+      const controls = slot.kind === 'sat' ? strip.sat : strip.trim;
+      if (!controls.length) return 'no-control';
+      // After a trim reset the V-Pot carries on from the reset value (see resetTrim).
+      const offset = this.offsets.get(key) ?? 0;
+      const shift = (v) => (v === undefined ? undefined : Math.max(0, Math.min(127, v + offset)));
+      return this.move(slot.id, slot.kind, controls, shift(before), shift(value));
+    }
+
+    /** A message from one of the UF1's summing controls: `slot` names the bus (see SUMS) it works. */
+    async handleSum(slot, key, before, value, pc) {
+      const sum = this.sums[slot.sum];
+      const { page } = sumPlace(slot.sum);
+      if (this.sumPage !== page) {
+        this.sumPage = page;
+        this.notify();
+      }
+      if (slot.kind === 'sumSoft') return 'colour-only';
+      if (!sum.channel) return 'no-bus';
+      if (slot.kind === 'sumKey') {
+        if (!this.pressed(value, pc)) return 'release';
+        return this.pressSum(slot.sum, this.settings.sumKeys[slot.which]);
+      }
+      if (pc) return 'no-value';
+      const control = slot.kind === 'sumHr' ? sum.hr : sum.trim;
+      if (!control) return 'no-control';
+      // After a reset the V-Pot carries on from the reset value (see rebase).
+      const offset = this.offsets.get(key) ?? 0;
+      const shift = (v) => (v === undefined ? undefined : Math.max(0, Math.min(127, v + offset)));
+      return this.move(slot.id, 'summing', [control], shift(before), shift(value));
+    }
+
+    /** One press of a UF1 V-Pot, or of the panel: `action` (a SUM_ACTIONS key) on bus `index`'s summing (see SUMS). */
+    async pressSum(index, action) {
+      const sum = this.sums[index];
+      if (!sum?.channel) return 'no-bus';
+      if (action === 'power') {
+        const { slot } = sum;
+        if (!slot || slot.isEmpty || slot.in.value === undefined) return 'no-control';
+        await slot.setIn(!slot.in.value);
+        return 'summing';
+      }
+      if (action === 'imp') return sum.imp && (await stepControl(sum.imp)) ? 'summing' : 'no-control';
+      const [control, id] = action === 'resetHr' ? [sum.hr, `sumHr${index + 1}`] : [sum.trim, `sumTrim${index + 1}`];
+      if (!control) return 'no-control';
+      await this.finish(id);
+      await control.resetToDefault();
+      this.rebase(id, control);
+      return 'summing';
+    }
+
+    /** The panel's summing buttons. */
+    sumPress(index, action) {
+      return this.enqueue(() => this.pressSum(index, action));
+    }
+
+    /** Flip a strip's phase. One write per control, which the SDK touches and releases. */
+    async invert(strip) {
+      const next = !strip.phase[0].on;
+      for (const control of strip.phase) {
+        if (control.on !== next) await control.real.set(next);
+      }
+    }
+
+    /** Flip the phase of strip `index` (0-15, or SELECTED for the selected track): the panel's buttons. */
+    togglePhase(index) {
+      return this.enqueue(async () => {
+        const strip = this.strips[index];
+        if (strip?.track && strip.phase.length) await this.invert(strip);
+      });
+    }
+
+    /**
+     * Put strip `index`'s trim back to LUNA's default for it, 0 dB. The V-Pot that turns this
+     * trim is not told: it still holds the old value, and its next step would bring that value
+     * back (or, in pick up mode, do nothing until it had been turned all the way to 0 dB). So
+     * what it sends from now on is shifted by the distance the reset moved the trim, and it
+     * carries on from 0 dB.
+     */
+    async resetTrim(index) {
+      const strip = this.strips[index];
+      const id = index === SELECTED ? 'selTrim' : `trim${index + 1}`;
+      await this.finish(id);
+      for (const control of strip.trim) await control.resetToDefault();
+      this.rebase(id, strip.trim[0]);
+    }
+
+    /**
+     * `control` was just reset from a key. The knob learned as slot `id` still holds the old
+     * value: shift what it sends from now on so that it carries on from where the control is.
+     */
+    rebase(id, control) {
+      const learned = this.settings.map[id];
+      if (!learned) return;
+      const base = parseKey(learned);
+      const key = keyOf(base.port, base.channel + (SLOT[id].paged ? this.page : 0), base.number, base.pc);
+      const shows = this.heard.get(key);
+      if (shows === undefined) this.offsets.delete(key);
+      else this.offsets.set(key, toCc(control.normalized.value) - shows);
+    }
+
+    /** The panel's reset: double-click a strip's trim. */
+    resetStrip(index) {
+      return this.enqueue(async () => {
+        const strip = this.strips[index];
+        if (strip?.track && strip.trim.length) await this.resetTrim(index);
+      });
+    }
+
+    /** A knob or fader message for `controls` (a strip's trim or its tape saturation). */
+    move(id, kind, controls, previous, value, reach = 1) {
+      let gesture = this.gestures.get(id);
+      // `reach` is the part of the control's range the fader's whole travel covers (track
+      // delay only). A value beyond it is out of the fader's reach: in pick up mode it waits.
+      const at = controls[0].normalized.value ?? 0;
+      const target = toCc(at / reach);
+      const beyond = at > reach + 0.5 / 127;
+      if ((beyond && !gesture && this.settings.mode !== 'jump')
+        || !takesOver({ mode: this.settings.mode, active: Boolean(gesture), previous, value, target })) {
+        this.waiting.set(id, value < target || beyond ? 'up' : 'down');
+        this.notify();
+        return 'pickup';
+      }
+      this.waiting.delete(id);
+      if (!gesture) {
+        // A hardware knob has no press and release, so the move is bracketed here: touch on the
+        // first message, release once it has been quiet for idleMs. LUNA then records one undo
+        // step and one automation pass for the whole move.
+        gesture = { id, controls, pending: null, writing: null, timer: null };
+        for (const control of gesture.controls) control.begin();
+        this.gestures.set(id, gesture);
+      }
+      clearTimeout(gesture.timer);
+      gesture.timer = setTimeout(() => void this.finish(id), this.idleMs);
+      gesture.pending = (value / 127) * reach;
+      this.pump(gesture);
+      return kind;
+    }
+
+    /** Write the newest position; values that arrive while a write is in flight replace each other. */
+    pump(gesture) {
+      if (gesture.writing) return;
+      gesture.writing = (async () => {
+        try {
+          while (gesture.pending !== null) {
+            const position = gesture.pending;
+            gesture.pending = null;
+            await Promise.all(gesture.controls.map((c) => c.normalized.set(position)));
+          }
+        } catch (e) {
+          this.fail(e);
+        } finally {
+          gesture.writing = null;
+        }
+      })();
+    }
+
+    /** End a move: let its last write land, then release the touch. */
+    async finish(id) {
+      const gesture = this.gestures.get(id);
+      if (!gesture) return;
+      this.gestures.delete(id);
+      clearTimeout(gesture.timer);
+      this.closing.add(gesture);
+      try {
+        while (gesture.writing) await gesture.writing;
+      } finally {
+        for (const control of gesture.controls) control.end();
+        this.closing.delete(gesture);
+      }
+      this.changed();
+      if (!this.gestures.size && !this.closing.size) {
+        for (const resolve of this.idleWaiters.splice(0)) resolve();
+      }
+    }
+
+    /** Resolves when no move is under way (each ends idleMs after its last message). */
+    idle() {
+      if (!this.gestures.size && !this.closing.size) return Promise.resolve();
+      return new Promise((resolve) => this.idleWaiters.push(resolve));
+    }
+
+    // ---- tape keys ------------------------------------------------------------------------
+
+    /** The parameter tape key `key` works, on the selected channel's machine. */
+    tapeControl(key) {
+      const { roles, kind } = this.deck;
+      if (key.role === 'speed') return kind === 'atr' && roles.head ? roles.head : roles.speed ?? roles.head;
+      return roles[key.role];
+    }
+
+    /** One press of a tape key. 'tape' when it did something, else why not. */
+    async pressTape(key) {
+      const deck = this.deck;
+      if (!deck.channel) {
+        this.notify();
+        return 'no-track';
+      }
+      const { slot } = deck;
+      if (key.role === 'power') {
+        // The track's tape Power button: the slot's in/out, through LUNA's undoable path.
+        if (slot && slot.in.value !== undefined) {
+          await slot.setIn(!slot.in.value);
+          return 'tape';
+        }
+      }
+      const control = this.tapeControl(key);
+      if (control) {
+        const head = key.role === 'speed' && control === deck.roles.head;
+        return (await stepControl(control, head ? undefined : WANT[key.role])) ? 'tape' : 'no-control';
+      }
+      if (key.role === 'open' && slot && !slot.isEmpty) {
+        // No parameter opens the machine's extra controls, so open (or close) its editor.
+        try {
+          if (slot.editorOpen.value) await slot.closeEditor({ wait: false });
+          else await slot.openEditor({ wait: false });
+          return 'tape';
+        } catch {
+          return 'no-control';
+        }
+      }
+      return 'no-control';
+    }
+
+    /** The panel's tape buttons: tape key `n` (1-8). */
+    tapeKey(n) {
+      const key = TAPE_KEYS.find((k) => k.n === n);
+      return key ? this.enqueue(() => this.pressTape(key)) : Promise.resolve('no-control');
+    }
+
+    /**
+     * Everything LUNA shows about the selected channel's tape machine, as text. The parameter
+     * names are not documented, so this is what to read when a tape key finds nothing.
+     */
+    tapeReport() {
+      const deck = this.deck;
+      const lines = [`UF8 Trim and Phase tape report`];
+      if (!deck.channel) return [...lines, 'No track or bus is selected in LUNA.'].join('\n');
+      const describe = (c) => {
+        const steps = c.displayValues.value ?? [];
+        return `  ${c.id} | ${c.name.value ?? ''} | ${c.display.value ?? ''} | ${c.discrete.value ? `steps: ${steps.join(', ') || c.numSteps.value}` : 'continuous'}`;
+      };
+      const { slot, machine } = deck;
+      lines.push(`Selected: ${deck.channel.name.value ?? deck.channel.id} (${deck.channel.path})`);
+      lines.push(slot
+        ? `Tape slot: plugin_id=${slot.pluginId.value ?? 'none'} name=${slot.pluginName.value ?? ''} in=${slot.in.value} power=${slot.pluginPower.value}`
+        : 'Tape slot: none');
+      lines.push(`Slot parameters (${deck.slotParams.length}):`, ...deck.slotParams.map(describe));
+      lines.push(`Channel controls: ${deck.channel.controls.items.map((c) => c.id).join(', ')}`);
+      if (machine) {
+        lines.push(`Machine: uid=${machine.uid} path=${machine.path || 'not found'}${machine.note ? ` (${machine.note})` : ''}`);
+        lines.push(`Machine parameters (${machine.controls.length}):`, ...machine.controls.map(describe));
+        if (machine.tree) lines.push(`tape_machines: ${JSON.stringify(machine.tree).slice(0, 3000)}`);
+      } else {
+        lines.push('Machine: not read (the slot has the parameters)');
+      }
+      lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${this.tapeControl(key)?.id ?? (key.role === 'power' && slot && slot.in.value !== undefined ? 'slot in/out' : 'not found')}`));
+      return lines.join('\n');
+    }
+
+    /**
+     * What SSL 360 should show, as text for the label page to put into a MIDI CC profile
+     * (SSL 360's labels and colours are fixed text in that file; nothing sets them by MIDI).
+     * Worked out from what was learned, so it follows any CC layout: on pages 1-4 each strip's
+     * fader (the saturation control) is labelled with its track's name and its phase key takes
+     * the track's colour; each summing bus's name goes on its headroom V-Pot, and its colour on
+     * that V-Pot, the trim one and the two UF1 soft keys above them. Nothing else is named, so every other label and colour in
+     * the profile stays as it is. A strip or pair with nothing on it gets '-' and White, so no
+     * name is left over from another session.
+     */
+    labelSheet() {
+      const tracks = this.session ? this.session.visibleTracks : [];
+      const items = [];
+      const at = (id, page = 0) => {
+        const learned = this.settings.map[id];
+        const base = learned ? parseKey(learned) : undefined;
+        return base && !base.pc && base.channel + page < 16 ? { port: base.port, channel: base.channel + page + 1, cc: base.number } : undefined;
+      };
+      const tint = (channel) => ({ colour: sslColour(channel?.color.value), luna: hexOf(channel?.color.value) });
+      const count = { tracks: 0, buses: 0 };
+      for (let page = 0; page < PAGES; page++) {
+        for (let i = 0; i < this.count; i++) {
+          const track = tracks[page * this.count + i];
+          const fader = at(`sat${i + 1}`, page);
+          const key = at(`phase${i + 1}`, page);
+          if (fader) items.push({ ...fader, label: track ? nameOf(track) : '-' });
+          if (key) items.push({ ...key, ...tint(track) });
+          if (track && (fader || key)) count.tracks += 1;
+        }
+      }
+      for (const n of SUM_ORDER) {
+        const bus = this.sums[n].channel;
+        const hr = at(`sumHr${n + 1}`);
+        const trim = at(`sumTrim${n + 1}`);
+        if (hr) items.push({ ...hr, label: bus ? nameOf(bus) : '-', ...tint(bus) });
+        if (trim) items.push({ ...trim, label: bus ? 'TRIM' : '-', ...tint(bus) });
+        // The UF1 lights a soft key in its colour, but a V-Pot's colour only shows once it is
+        // flipped to the fader: so the two soft keys above the pair carry the bus's colour too.
+        const softs = [at(`sumSa${n + 1}`), at(`sumSb${n + 1}`)].filter(Boolean);
+        for (const soft of softs) items.push({ ...soft, ...tint(bus) });
+        if (bus && (hr || trim || softs.length)) count.buses += 1;
+      }
+      return JSON.stringify({ uf8Labels: 1, tracks: count.tracks, buses: count.buses, items });
+    }
+
+    /** tapeReport, then the same for track delay and for the summing buses. */
+    report() {
+      const describe = (c) => `  ${c.id} | ${c.name.value ?? ''} | ${c.display.value ?? ''} | ${c.discrete.value ? `steps: ${(c.displayValues.value ?? []).join(', ') || c.numSteps.value}` : 'continuous'}`;
+      const lines = [this.tapeReport(), '', 'Track delay (page 5 faders):'];
+      const shown = this.strips.slice(0, this.count).filter((s) => s.track);
+      lines.push(...shown.map((s, i) => `  ${this.start + i + 1} ${nameOf(s.track)}: ${s.delay[0]?.id ?? 'not found'}`));
+      const sample = this.strips[SELECTED].track ?? shown[0]?.track;
+      if (sample) lines.push(`Controls of ${nameOf(sample)}:`, ...sample.controls.items.map(describe));
+      lines.push('', 'Summing (UF1 pages):');
+      SUM_ORDER.forEach((n) => {
+        const sum = this.sums[n];
+        const { page, pair } = sumPlace(n);
+        lines.push(`  page ${page + 1}, V-Pots ${pair * 2 + 1}-${pair * 2 + 2}: ${sum.channel ? nameOf(sum.channel) : 'no bus'}${sum.channel ? ` | headroom: ${sum.hr?.id ?? 'not found'} | trim: ${sum.trim?.id ?? 'not found'} | impedance: ${sum.imp?.id ?? 'not found'}` : ''}`);
+      });
+      for (const bus of this.buses) {
+        const { channel, slot } = bus;
+        lines.push(`Bus ${nameOf(channel)} (${channel.busType.value ?? ''}): slots ${channel.effects.items.map((e) => `${e.id}${e.isEmpty ? '' : `=${e.pluginId.value}`}`).join(', ')}`);
+        if (slot && bus.plugin) lines.push(`  ${slot.id}: plugin_id=${bus.plugin} name=${slot.pluginName.value ?? ''} in=${slot.in.value}`, ...bus.params.map((c) => `  ${describe(c)}`));
+        lines.push(`  controls: ${channel.controls.items.map((c) => c.id).join(', ')}`);
+      }
+      return lines.join('\n');
+    }
+
+    // ---- values back to the UF8 -----------------------------------------------------------
+
+    scheduleFeedback() {
+      if (!this.settings.feedback || this.feedbackTimer !== null) return;
+      this.feedbackTimer = setTimeout(() => {
+        this.feedbackTimer = null;
+        this.enqueue(() => this.feedbackNow()).catch(() => {});
+      }, FEEDBACK_MS);
+    }
+
+    /**
+     * Send the UF8 the value of every mapped control that differs from what it is believed to
+     * show, on the channel of the page it is on. Off unless the user turns it on: SSL does not
+     * document the MIDI CC layer taking values in, so whether the UF8 follows is for the user
+     * to try.
+     */
+    async feedbackNow() {
+      if (!this.settings.feedback) return 0;
+      let count = 0;
+      for (const slot of SLOTS) {
+        const learned = this.settings.map[slot.id];
+        if (!learned || slot.kind === 'tape' || slot.kind === 'reset' || slot.sum !== undefined || this.gestures.has(slot.id)) continue;
+        if (slot.paged && this.page >= PAGES) continue;
+        const base = parseKey(learned);
+        if (base.pc) continue;
+        const strip = this.strips[slot.strip];
+        const controls = slot.kind === 'trim' ? strip.trim : slot.kind === 'sat' ? strip.sat : strip.phase;
+        if (!strip.track || !controls.length) continue;
+        const channel = base.channel + (slot.paged ? this.page : 0);
+        const key = keyOf(base.port, channel, base.number);
+        const want = slot.kind === 'phase' ? (controls[0].on ? 127 : 0) : toCc(controls[0].normalized.value);
+        if (this.assumed.get(key) === want) continue;
+        const output = this.outputDevice(base.port);
+        if (!output) continue;
+        this.assumed.set(key, want);
+        this.sent.set(key, { value: want, at: this.now() });
+        this.offsets.delete(key);
+        await this.midiOut.sendControllerToOutput(output, base.number, want, channel);
+        count++;
+      }
+      return count;
+    }
+
+    // ---- for the panel and for tests ------------------------------------------------------
+
+    /** Everything queued has run, every move is released, and feedback and the backup are sent. */
+    async settle() {
+      if (this.rebindTimer !== null) {
+        clearTimeout(this.rebindTimer);
+        this.rebindTimer = null;
+        await this.rebind();
+      }
+      await this.queue;
+      for (const id of [...this.gestures.keys()]) await this.finish(id);
+      await this.idle();
+      if (this.feedbackTimer !== null) {
+        clearTimeout(this.feedbackTimer);
+        this.feedbackTimer = null;
+      }
+      await this.enqueue(() => this.feedbackNow());
+      if (this.backupTimer !== null) {
+        clearTimeout(this.backupTimer);
+        this.backupTimer = null;
+        await this.enqueue(() => this.backupNow());
+      }
+      await this.queue;
+    }
+
+    /** Stop listening and release everything held. */
+    dispose() {
+      for (const stop of this.stops.splice(0)) stop();
+      this.devicesOff?.();
+      for (const off of this.sessionOffs.splice(0)) off();
+      for (const off of this.stripOffs.splice(0)) off();
+      for (const id of [...this.gestures.keys()]) void this.finish(id);
+      clearTimeout(this.feedbackTimer);
+      clearTimeout(this.backupTimer);
+      clearTimeout(this.rebindTimer);
+      this.rebindTimer = null;
+      this.feedbackTimer = null;
+      this.backupTimer = null;
+      this.listeners.clear();
+    }
+
+    stripView(index) {
+      const strip = this.strips[index];
+      const selected = index === SELECTED;
+      const trimId = selected ? 'selTrim' : `trim${index + 1}`;
+      const satId = `sat${index + 1}`;
+      const delayId = `delay${index + 1}`;
+      const trim = strip.trim[0];
+      const sat = strip.sat[0];
+      const delay = strip.delay[0];
+      return {
+        index,
+        number: selected ? null : this.start + index + 1,
+        name: strip.track ? (strip.track.name.value ?? strip.track.id) : '',
+        hasTrack: Boolean(strip.track),
+        hasTrim: Boolean(trim),
+        trim: trim ? (trim.display.value ?? '') : '',
+        position: trim ? (trim.normalized.value ?? 0) : 0,
+        moving: this.gestures.has(trimId),
+        waiting: this.waiting.get(trimId) ?? '',
+        hasPhase: strip.phase.length > 0,
+        inverted: strip.phase.length > 0 && strip.phase[0].on,
+        hasSat: Boolean(sat),
+        sat: sat ? (sat.display.value ?? '') : '',
+        satPosition: sat ? (sat.normalized.value ?? 0) : 0,
+        satMoving: !selected && this.gestures.has(satId),
+        satWaiting: selected ? '' : (this.waiting.get(satId) ?? ''),
+        hasDelay: Boolean(delay),
+        delay: delay ? (delay.display.value ?? '') : '',
+        delayPosition: delay ? Math.min(1, (delay.normalized.value ?? 0) / this.settings.delayRange) : 0,
+        delayMoving: !selected && this.gestures.has(delayId),
+        delayWaiting: selected ? '' : (this.waiting.get(delayId) ?? ''),
+      };
+    }
+
+    sumView(index) {
+      const sum = this.sums[index];
+      const { slot, hr, trim, imp } = sum;
+      const ids = ['sumHr', 'sumTrim', 'sumA', 'sumB'].map((kind) => `${kind}${index + 1}`);
+      return {
+        n: index + 1,
+        ...sumPlace(index),
+        hasBus: Boolean(sum.channel),
+        name: sum.channel ? nameOf(sum.channel) : '',
+        console: sum.plugin ? (slot.pluginName.value ?? sum.plugin) : '',
+        canPower: Boolean(slot) && Boolean(sum.plugin) && slot.in.value !== undefined,
+        on: Boolean(slot) && Boolean(sum.plugin) && slot.in.value !== false,
+        hasHr: Boolean(hr),
+        hr: hr ? (hr.display.value ?? '') : '',
+        hrMoving: this.gestures.has(ids[0]),
+        hrWaiting: this.waiting.get(ids[0]) ?? '',
+        hasTrim: Boolean(trim),
+        trim: trim ? (trim.display.value ?? '') : '',
+        trimMoving: this.gestures.has(ids[1]),
+        trimWaiting: this.waiting.get(ids[1]) ?? '',
+        hasImp: Boolean(imp),
+        imp: imp ? (imp.display.value ?? '') : '',
+        assigned: this.settings.summing[index],
+        learned: ids.filter((id) => this.settings.map[id]).length,
+      };
+    }
+
+    tapeView() {
+      const deck = this.deck;
+      const { slot } = deck;
+      const atr = deck.kind === 'atr';
+      return {
+        hasTrack: Boolean(deck.channel),
+        name: deck.channel ? (deck.channel.name.value ?? deck.channel.id) : '',
+        machine: slot ? (slot.pluginName.value ?? slot.pluginId.value ?? '') : '',
+        keys: TAPE_KEYS.map((key) => {
+          const control = this.tapeControl(key);
+          const viaSlot = key.role === 'power' && Boolean(slot) && slot.in.value !== undefined;
+          const viaEditor = key.role === 'open' && !control && Boolean(slot) && !slot.isEmpty;
+          let value = control ? (control.display.value ?? '') : '';
+          if (viaSlot) value = slot.in.value ? 'On' : 'Off';
+          if (viaEditor) value = 'Opens the editor';
+          return {
+            n: key.n,
+            label: key.role === 'speed' && atr && control === deck.roles.head ? 'Head' : key.label,
+            found: Boolean(control) || viaSlot || viaEditor,
+            value,
+            control: keyText(this.settings.map[`tape${key.n}`]),
+          };
+        }),
+      };
+    }
+
+    /** Plain data for the panel. */
+    view() {
+      const count = this.count;
+      const run = this.learning;
+      const tape = this.page >= PAGES;
+      const from = this.start + 1;
+      const to = Math.min(this.total, this.start + count);
+      let label = 'Tracks';
+      if (tape) label = 'Tape keys and delay';
+      else if (this.total && from > this.total) label = `No tracks on this page (${this.total} in session)`;
+      else if (this.total) label = `Tracks ${from}\u2013${to} of ${this.total}`;
+      return {
+        devices: this.devices().map((d) => d.name.value),
+        listening: this.listening.map((d) => d.name.value),
+        deviceSetting: this.settings.device,
+        canSend: this.listening.some((d) => this.outputDevice(portOf(d.name.value))),
+        session: Boolean(this.session),
+        units: this.settings.units,
+        page: { index: this.page, number: this.page + 1, tape, from, to, total: this.total, size: count, label },
+        strips: Array.from({ length: count }, (_, i) => this.stripView(i)),
+        selected: this.stripView(SELECTED),
+        tape: this.tapeView(),
+        summing: {
+          page: this.sumPage,
+          rows: Array.from({ length: SUMS }, (_, i) => this.sumView(i)),
+          order: [...SUM_ORDER],
+          buses: this.buses.map((b) => nameOf(b.channel)),
+          keys: [...this.settings.sumKeys],
+        },
+        delayRange: this.settings.delayRange,
+        learning: run ? {
+          id: run.ids[0],
+          label: SLOT[run.ids[0]].label,
+          left: run.ids.length,
+          clash: run.clash ? { control: keyText(run.clash.key), owner: SLOT[run.clash.owner].label } : null,
+        } : null,
+        mapped: Object.fromEntries(SLOTS.map((s) => [s.id, keyText(this.settings.map[s.id])])),
+        mode: this.settings.mode,
+        keys: this.settings.keys,
+        feedback: this.settings.feedback,
+        activity: this.activity,
+        notice: this.notice,
+        error: this.error,
+      };
+    }
+  }
+
+  return {
+    ID, UNIT, STRIPS, SELECTED, PAGES, TAPE_PAGE, PAGE_COUNT, UF1_PAGES, SUMS, SUM_ORDER, SUM_ACTIONS, DELAY_RANGES, SLOTS, TAPE_KEYS, LAYER_PORTS,
+    SSL_COLOURS, sslColour, portOf, keyOf, keyText, toCc, selectedTrack, selectedChannel, findRole, stepControl, takesOver, Surface,
+  };
+})();
+
+globalThis.AddOnLogic = AddOnLogic;

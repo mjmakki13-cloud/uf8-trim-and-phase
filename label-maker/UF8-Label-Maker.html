@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UF8 label maker</title>
+  <meta name="description" content="Put LUNA track names and colours into an SSL 360 MIDI CC profile for the UF8 and UF1.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23f7c449'/%3E%3Crect x='3' y='4' width='10' height='2' fill='%23131313'/%3E%3Crect x='3' y='8' width='6' height='2' fill='%23131313'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600&display=swap" rel="stylesheet">
+  <style>
+:root {
+  --text-xs: clamp(0.75rem, 0.72rem + 0.15vw, 0.8125rem);
+  --text-sm: clamp(0.875rem, 0.85rem + 0.15vw, 0.9375rem);
+  --text-base: clamp(1rem, 0.97rem + 0.15vw, 1.0625rem);
+  --text-lg: clamp(1.125rem, 1.05rem + 0.4vw, 1.3125rem);
+  --text-xl: clamp(1.5rem, 1.3rem + 1vw, 2rem);
+  --space-1: 0.25rem; --space-2: 0.5rem; --space-3: 0.75rem; --space-4: 1rem; --space-5: 1.25rem;
+  --space-6: 1.5rem; --space-8: 2rem; --space-10: 2.5rem; --space-12: 3rem; --space-16: 4rem;
+  /* The Add On's own colours: a dark desk, one amber lamp. */
+  --color-bg: #131313;
+  --color-surface: #1b1b1b;
+  --color-surface-2: #232323;
+  --color-border: #333333;
+  --color-divider: #2a2a2a;
+  --color-text: #e6e3dc;
+  --color-text-muted: #a19d94;
+  --color-primary: #f7c449;
+  --color-primary-hover: #ffd568;
+  --color-on-primary: #1a1405;
+  --color-error: #ff8f7a;
+  --color-success: #84cf8a;
+  --radius-sm: 6px; --radius-md: 10px;
+  --font-body: 'Switzer', 'Inter', -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; color-scheme: dark; }
+body { margin: 0; background: var(--color-bg); color: var(--color-text); font: 400 var(--text-base)/1.55 var(--font-body); -webkit-font-smoothing: antialiased; }
+.page { max-width: 46rem; margin: 0 auto; padding: clamp(var(--space-8), 6vw, var(--space-16)) var(--space-5) var(--space-16); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.head { margin-bottom: var(--space-10); }
+.eyebrow { margin: 0 0 var(--space-2); font-size: var(--text-xs); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-primary); }
+h1 { margin: 0 0 var(--space-3); font-size: var(--text-xl); font-weight: 600; letter-spacing: -0.015em; line-height: 1.15; }
+.lede { margin: 0; max-width: 38rem; color: var(--color-text-muted); }
+
+.step { display: grid; grid-template-columns: 2rem minmax(0, 1fr); column-gap: var(--space-4); padding: var(--space-6) 0; border-top: 1px solid var(--color-divider); }
+.num { width: 2rem; height: 2rem; display: grid; place-items: center; border: 1px solid var(--color-border); border-radius: 50%; font: 500 var(--text-sm)/1 var(--font-mono); color: var(--color-text-muted); }
+.step.done .num { border-color: var(--color-primary); color: var(--color-primary); }
+h2 { margin: 0 0 var(--space-1); font-size: var(--text-lg); font-weight: 600; line-height: 2rem; }
+h3 { margin: var(--space-6) 0 var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--color-text-muted); }
+.hint { margin: 0 0 var(--space-4); color: var(--color-text-muted); font-size: var(--text-sm); }
+.hint.after { margin: var(--space-4) 0 0; }
+.note { margin: var(--space-3) 0 0; min-height: 1.4em; font-size: var(--text-sm); color: var(--color-text-muted); }
+.note.inline { margin: 0; }
+.note.ok { color: var(--color-success); }
+.note.bad { color: var(--color-error); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+
+.btn { font: 500 var(--text-sm)/1 var(--font-body); color: var(--color-text); background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); min-height: 2.75rem; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
+.btn:hover:not(:disabled) { border-color: var(--color-text-muted); }
+.btn.quiet { background: transparent; }
+.btn.primary { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); font-weight: 600; padding-inline: var(--space-6); }
+.btn.primary:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+
+.drop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); padding: var(--space-5); border: 1px dashed var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); transition: border-color 120ms ease, background-color 120ms ease; }
+.drop p { margin: 0; color: var(--color-text-muted); font-size: var(--text-sm); min-width: 0; overflow-wrap: anywhere; }
+.drop.over { border-color: var(--color-primary); background: var(--color-surface-2); }
+.drop.loaded { border-style: solid; }
+.drop.loaded p { color: var(--color-text); }
+
+textarea, input[type='number'], select { font: 400 var(--text-sm)/1.45 var(--font-mono); color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+textarea { display: block; width: 100%; padding: var(--space-3); resize: vertical; }
+textarea::placeholder { color: var(--color-text-muted); }
+input[type='number'] { width: 4.5rem; padding: var(--space-2) var(--space-2); min-height: 2.5rem; }
+select { padding: var(--space-2) var(--space-3); min-height: 2.5rem; font-family: var(--font-body); }
+input[type='checkbox'] { width: 1.125rem; height: 1.125rem; accent-color: var(--color-primary); vertical-align: -0.2em; }
+
+.options { margin-top: var(--space-6); }
+.options summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-text-muted); width: fit-content; padding: var(--space-2) 0; }
+.options .grid { display: grid; grid-template-columns: 8rem minmax(0, 1fr); align-items: center; gap: var(--space-3) var(--space-4); padding-top: var(--space-3); font-size: var(--text-sm); }
+.unit { color: var(--color-text-muted); margin-left: var(--space-2); }
+
+.tablewrap { max-height: 26rem; overflow: auto; border: 1px solid var(--color-divider); border-radius: var(--radius-md); background: var(--color-surface); }
+table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+th, td { text-align: left; padding: var(--space-2) var(--space-3); white-space: nowrap; }
+thead th { position: sticky; top: 0; background: var(--color-surface-2); font-weight: 500; font-size: var(--text-xs); letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-muted); }
+tbody tr + tr td { border-top: 1px solid var(--color-divider); }
+td.where { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-muted); }
+td.was { color: var(--color-text-muted); }
+td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-size: var(--text-xs); }
+.dot { display: inline-block; width: 0.75rem; height: 0.75rem; border-radius: 50%; margin-right: var(--space-2); vertical-align: -0.08em; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18); }
+.from { color: var(--color-text-muted); margin-left: var(--space-2); font-size: var(--text-xs); }
+.from .dot { margin: 0 var(--space-1) 0 var(--space-1); }
+
+@media (max-width: 30rem) {
+  .step { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-3); }
+  .options .grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-1) 0; }
+  .options .grid label { margin-top: var(--space-3); color: var(--color-text-muted); }
+  .btn.primary { width: 100%; }
+  th, td { padding: var(--space-2); }
+  td.where { white-space: normal; min-width: 5.5rem; }
+  .note.inline:empty { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* What to do when a download did not arrive: shown only after one was started. */
+.help { margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--color-text-muted); }
+.help[hidden] { display: none; }
+.help strong { color: var(--color-text); font-weight: 600; }
+.help ul { margin: var(--space-2) 0 0; padding-left: 1.1em; }
+.help li + li { margin-top: var(--space-1); }
+.help li[hidden] { display: none; }
+.help a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
+
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="head">
+      <p class="eyebrow">For the UF8 Trim and Phase Add On</p>
+      <h1>UF8 label maker</h1>
+      <p class="lede">Puts your LUNA track names and colours into your SSL 360&deg; MIDI CC profile. Only those names and colours change. Your file stays in this browser; nothing is uploaded.</p>
+    </header>
+
+    <section class="step" aria-labelledby="s1">
+      <div class="num" aria-hidden="true">1</div>
+      <div class="body">
+        <h2 id="s1">Your SSL 360&deg; profile</h2>
+        <p class="hint">In SSL 360&deg;, save your MIDI CC profile, then drop that file here.</p>
+        <div id="drop" class="drop">
+          <p id="dropText">Drop the profile (.xml) here</p>
+          <button type="button" id="choose" class="btn">Choose file</button>
+          <input type="file" id="file" accept=".xml,text/xml,application/xml" hidden>
+        </div>
+        <p id="fileNote" class="note" role="status"></p>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="s2">
+      <div class="num" aria-hidden="true">2</div>
+      <div class="body">
+        <h2 id="s2">Names and colours from LUNA</h2>
+        <p class="hint">In the Add On: UF8 setup &rsaquo; SSL 360&deg; names and colours &rsaquo; Copy names and colours. Then paste here.</p>
+        <label class="sr" for="sheet">Names and colours text</label>
+        <textarea id="sheet" rows="4" spellcheck="false" placeholder="Click here and press Cmd+V"></textarea>
+        <div class="row">
+          <button type="button" id="paste" class="btn">Paste</button>
+          <button type="button" id="clear" class="btn quiet">Clear</button>
+        </div>
+        <p id="sheetNote" class="note" role="status"></p>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="s3">
+      <div class="num" aria-hidden="true">3</div>
+      <div class="body">
+        <h2 id="s3">Download and load</h2>
+        <p id="summary" class="hint" role="status">Add your profile and paste the names to see what changes.</p>
+        <div class="row">
+          <button type="button" id="download" class="btn primary" disabled>Download profile</button>
+          <span id="downloadNote" class="note inline" role="status"></span>
+        </div>
+        <div id="downloadHelp" class="help" hidden>
+          <strong>Not in your Downloads?</strong>
+          <ul>
+            <li id="framedHelp" hidden>This page is open inside a preview, and previews can block downloads. Save the &ldquo;UF8 Label Maker&rdquo; file to your Mac and open it from the Finder instead.</li>
+            <li>If the browser asked whether to allow downloads, choose Allow, then press Download profile again.</li>
+            <li>Or save it by hand: right-click <a id="saveLink">the profile</a> and choose Download Linked File As (Safari) or Save Link As (Chrome).</li>
+            <li>The browser&rsquo;s own downloads list shows where it went: the arrow button at the top right of the window.</li>
+          </ul>
+        </div>
+        <p class="hint after">Then in SSL 360&deg;, open the MIDI CC page, press Load and choose the downloaded file.</p>
+
+        <details class="options">
+          <summary>Options</summary>
+          <div class="grid">
+            <label for="max">Longest name</label>
+            <div><input type="number" id="max" min="3" max="20" value="8" inputmode="numeric"> <span class="unit">characters</span></div>
+            <label for="upper">Capitals</label>
+            <div><input type="checkbox" id="upper" checked> <span class="unit">KICK instead of Kick</span></div>
+            <label for="layer">Layer</label>
+            <div>
+              <select id="layer">
+                <option value="5" selected>Layer 2</option>
+                <option value="1">Layer 1</option>
+                <option value="9">Layer 3</option>
+              </select>
+              <span class="unit">used only when the Add On could not tell the port</span>
+            </div>
+          </div>
+        </details>
+
+        <div id="changesBox" hidden>
+          <h3 id="changesTitle">What changes</h3>
+          <div class="tablewrap" tabindex="0" role="region" aria-labelledby="changesTitle">
+            <table>
+              <thead><tr><th scope="col">Control</th><th scope="col">Now</th><th scope="col">Becomes</th></tr></thead>
+              <tbody id="changes"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+/*
+ * UF8 label maker: puts names and colours from the "UF8 Trim and Phase" LUNA Add On into an
+ * SSL 360 MIDI CC profile. Runs in the browser; nothing is uploaded.
+ *
+ * In the profile, a label or colour belongs to a CC number on a MIDI channel of a layer:
+ *   <b:Key>MidiCc{cc}.MidiChannel{ch}.CustomLabel{L}PerDawControlMidiPort0</b:Key> ... <c:TxtValue>
+ *   <b:Key>MidiCc{cc}.MidiChannel{ch}.Colour{L}PerDawControlMidiPort0</b:Key> ... <c:m_enumValue>
+ * where L is 1, 5 or 9 for Layers 1, 2 and 3 (the layer's first V-MIDI port). Only the text
+ * inside those two tags is rewritten; every other character of the file is kept.
+ */
+(function (root) {
+  const COLOURS = ['White', 'Red', 'Green', 'Blue', 'Cyan', 'Magenta', 'Yellow', 'Orange', 'Purple', 'LightGreen', 'Pink', 'LightBlue'];
+  const LAYER_NAMES = { 1: 'Layer 1', 5: 'Layer 2', 9: 'Layer 3' };
+  const KEY = /<b:Key>MidiCc(\d+)\.MidiChannel(\d+)\.(CustomLabel|Colour)(\d+)PerDawControlMidiPort0<\/b:Key>/g;
+  const TAGS = { CustomLabel: 'TxtValue', Colour: 'm_enumValue' };
+
+  const escapeXml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const unescapeXml = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
+  /** The layer key a V-MIDI port belongs to: ports 1-4 are Layer 1, 5-8 Layer 2, 9-12 Layer 3. */
+  function layerOf(port, fallback) {
+    const n = Number(port);
+    if (!Number.isInteger(n) || n < 1 || n > 12) return fallback;
+    return n <= 4 ? 1 : n <= 8 ? 5 : 9;
+  }
+
+  /**
+   * Find every label and colour in a profile. Returns { entries, version, count } where
+   * entries maps 'layer/channel/cc/kind' to where its value sits, or throws when the text is
+   * not an SSL 360 MIDI CC profile.
+   */
+  function readProfile(xml) {
+    const entries = new Map();
+    const twice = new Set();
+    KEY.lastIndex = 0;
+    for (let m = KEY.exec(xml); m; m = KEY.exec(xml)) {
+      const [, cc, channel, kind, layer] = m;
+      const id = `${layer}/${channel}/${cc}/${kind}`;
+      const tag = TAGS[kind];
+      const end = xml.indexOf('</b:Value>', m.index);
+      const open = xml.indexOf(`<c:${tag}`, m.index);
+      if (end < 0 || open < 0 || open > end) continue;
+      // The value is <c:Tag>text</c:Tag>, or <c:Tag/> when it is empty.
+      let start; let stop; let value;
+      const after = xml.indexOf('>', open);
+      if (xml[after - 1] === '/') {
+        [start, stop, value] = [open, after + 1, ''];
+      } else {
+        const close = xml.indexOf(`</c:${tag}>`, after);
+        if (close < 0 || close > end) continue;
+        [start, stop, value] = [open, close + tag.length + 5, unescapeXml(xml.slice(after + 1, close))];
+      }
+      if (entries.has(id)) twice.add(id);
+      entries.set(id, { start, stop, value, tag });
+    }
+    for (const id of twice) entries.delete(id);
+    if (!entries.size) throw new Error('This file has no SSL 360\u00B0 MIDI CC labels in it. Use the file that MIDI CC > Save gives you.');
+    const version = /SoftwareVersion[^>]*>([^<]+)</.exec(xml.slice(-400));
+    const layers = [...new Set([...entries.keys()].map((id) => Number(id.split('/')[0])))].sort((a, b) => a - b);
+    return { entries, version: version ? version[1] : '', count: entries.size, layers };
+  }
+
+  /** The Add On's text as { items, tracks, buses }; throws with a plain reason when it is something else. */
+  function parseSheet(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) throw new Error('Nothing pasted yet.');
+    let sheet;
+    try {
+      sheet = JSON.parse(trimmed);
+    } catch (e) {
+      throw new Error('That is not the text from the Add On. Press "Copy names and colours" in the Add On again and paste all of it.');
+    }
+    if (!sheet || sheet.uf8Labels !== 1 || !Array.isArray(sheet.items)) {
+      throw new Error('That is not the names and colours text. In the Add On, open UF8 setup > SSL 360\u00B0 names and colours.');
+    }
+    const items = sheet.items.filter((i) => i && Number.isInteger(i.channel) && i.channel >= 1 && i.channel <= 16 && Number.isInteger(i.cc) && i.cc >= 0 && i.cc <= 127
+      && (typeof i.label === 'string' || typeof i.colour === 'string'));
+    return { items, tracks: Number(sheet.tracks) || 0, buses: Number(sheet.buses) || 0 };
+  }
+
+  /** `words` (and a number kept at the end) cut to `max` characters: the longest word loses its last letter until it fits, or null when no word may go below `min`. */
+  function fit(words, tail, max, gap, min) {
+    const left = words.slice();
+    const text = () => [...left, tail].filter(Boolean).join(gap);
+    while (text().length > max) {
+      let at = -1;
+      for (let i = 0; i < left.length; i++) if (left[i].length > min && (at < 0 || left[i].length >= left[at].length)) at = i;
+      if (at < 0) return null;
+      left[at] = left[at].slice(0, -1);
+    }
+    return text();
+  }
+
+  /**
+   * A name made to fit the UF8's label: plain characters, capitals when asked, and at most
+   * `max` long. A long name has its longest words cut back ("Main Output" is MAIN OUT), then
+   * loses its spaces ("Lead Vox 2" is LEADVOX2); a number at the end is kept.
+   */
+  function shorten(name, max, upper) {
+    let text = String(name).normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim();
+    if (upper) text = text.toUpperCase();
+    if (!text) return '-';
+    if (text.length <= max) return text;
+    const numbered = /^(.*\D)(\d+)$/.exec(text);
+    const tail = numbered ? numbered[2].slice(-(max - 1)) : '';
+    const words = (numbered ? numbered[1] : text).trim().split(' ').filter(Boolean);
+    return fit(words, tail, max, ' ', 3) ?? fit(words, tail, max, '', 1) ?? words.join('').slice(0, max - tail.length) + tail;
+  }
+
+  /**
+   * What the sheet changes in the profile. Returns { changes, same, missing, skipped }:
+   * `changes` are the values that differ, each with where it is and its before and after.
+   */
+  function plan(profile, sheet, { max = 8, upper = true, layer = 5 } = {}) {
+    const wanted = new Map();
+    const skipped = [];
+    for (const item of sheet.items) {
+      const at = `${layerOf(item.port, layer)}/${item.channel}/${item.cc}`;
+      if (typeof item.label === 'string') wanted.set(`${at}/CustomLabel`, { after: shorten(item.label, max, upper), full: item.label, item });
+      if (typeof item.colour === 'string') {
+        if (COLOURS.includes(item.colour)) wanted.set(`${at}/Colour`, { after: item.colour, luna: item.luna || '', item });
+        else skipped.push(`${item.colour} is not an SSL 360\u00B0 colour`);
+      }
+    }
+    const changes = [];
+    const missing = [];
+    let same = 0;
+    for (const [id, want] of wanted) {
+      const [layerKey, channel, cc, kind] = id.split('/');
+      const entry = profile.entries.get(id);
+      const where = { layer: Number(layerKey), channel: Number(channel), cc: Number(cc), kind: kind === 'Colour' ? 'colour' : 'label' };
+      if (!entry) missing.push(where);
+      else if (entry.value === want.after) same += 1;
+      else changes.push({ ...where, before: entry.value, after: want.after, full: want.full, luna: want.luna, start: entry.start, stop: entry.stop, tag: entry.tag });
+    }
+    changes.sort((a, b) => a.layer - b.layer || a.channel - b.channel || a.cc - b.cc || a.kind.localeCompare(b.kind));
+    return { changes, same, missing, skipped, total: wanted.size };
+  }
+
+  /** The profile's text with the changes made, built in one pass. */
+  function apply(xml, changes) {
+    const ordered = [...changes].sort((a, b) => a.start - b.start);
+    const parts = [];
+    let from = 0;
+    for (const change of ordered) {
+      parts.push(xml.slice(from, change.start), `<c:${change.tag}>${escapeXml(change.after)}</c:${change.tag}>`);
+      from = change.stop;
+    }
+    parts.push(xml.slice(from));
+    return parts.join('');
+  }
+
+  const api = { COLOURS, LAYER_NAMES, layerOf, readProfile, parseSheet, shorten, plan, apply, escapeXml, unescapeXml };
+  root.LabelCore = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+  </script>
+  <script>
+/* The page: reads the profile and the pasted text, shows what changes, and hands back the file. */
+(function () {
+  const { readProfile, parseSheet, plan, apply, LAYER_NAMES } = window.LabelCore;
+  const $ = (id) => document.getElementById(id);
+  // How SSL 360's twelve colours are drawn here (SSL publishes no values).
+  const SWATCH = { White: '#f1efe9', Red: '#e5402f', Green: '#33b24a', Blue: '#3c74f0', Cyan: '#2fcbd8', Magenta: '#e044cf', Yellow: '#f2d32b', Orange: '#f28c28', Purple: '#8d55e6', LightGreen: '#a3e68f', Pink: '#f593bb', LightBlue: '#8fc6f6' };
+  const state = { xml: '', name: '', profile: null, sheet: null, planned: null };
+
+  const note = (el, text, kind = '') => {
+    el.textContent = text;
+    el.className = `${el.className.replace(/\s*(ok|bad)\b/g, '')}${kind ? ` ${kind}` : ''}`;
+  };
+  const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+  const el = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const dot = (colour) => {
+    const node = el('span', 'dot');
+    node.style.background = colour;
+    return node;
+  };
+
+  async function take(file) {
+    if (!file) return;
+    note($('fileNote'), 'Reading\u2026');
+    try {
+      // Decoded so that every byte, a leading mark included, goes back as it came.
+      const xml = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
+      const profile = readProfile(xml);
+      Object.assign(state, { xml, profile, name: file.name });
+      $('dropText').textContent = file.name;
+      $('drop').classList.add('loaded');
+      $('choose').textContent = 'Choose another';
+      note($('fileNote'), `SSL 360\u00B0 profile${profile.version ? `, saved by version ${profile.version}` : ''}. ${profile.count.toLocaleString('en-US')} names and colours found.`, 'ok');
+    } catch (e) {
+      Object.assign(state, { xml: '', profile: null, name: '' });
+      $('dropText').textContent = 'Drop the profile (.xml) here';
+      $('drop').classList.remove('loaded');
+      note($('fileNote'), e.message || 'That file could not be read.', 'bad');
+    }
+    refresh();
+  }
+
+  function readSheet() {
+    const text = $('sheet').value;
+    state.sheet = null;
+    if (!text.trim()) {
+      note($('sheetNote'), '');
+    } else {
+      try {
+        state.sheet = parseSheet(text);
+        const names = state.sheet.items.filter((i) => typeof i.label === 'string').length;
+        const colours = state.sheet.items.filter((i) => typeof i.colour === 'string').length;
+        note($('sheetNote'), state.sheet.items.length
+          ? `${plural(state.sheet.tracks, 'track')} and ${plural(state.sheet.buses, 'summing bus', 'summing buses')}: ${plural(names, 'name')}, ${plural(colours, 'colour')}.`
+          : 'The text has no names in it. Learn the faders and soft keys in the Add On first.', state.sheet.items.length ? 'ok' : 'bad');
+      } catch (e) {
+        note($('sheetNote'), e.message, 'bad');
+      }
+    }
+    refresh();
+  }
+
+  function refresh() {
+    $('s1').closest('.step').classList.toggle('done', Boolean(state.profile));
+    $('s2').closest('.step').classList.toggle('done', Boolean(state.sheet && state.sheet.items.length));
+    note($('downloadNote'), '');
+    forget();
+    state.planned = null;
+    const ready = state.profile && state.sheet && state.sheet.items.length;
+    if (!ready) {
+      $('summary').textContent = !state.profile && !state.sheet ? 'Add your profile and paste the names to see what changes.'
+        : !state.profile ? 'Now add your SSL 360\u00B0 profile in step 1.' : 'Now paste the names and colours in step 2.';
+      $('download').disabled = true;
+      $('changesBox').hidden = true;
+      $('s3').closest('.step').classList.remove('done');
+      return;
+    }
+    const max = Math.max(3, Math.min(20, Math.round(Number($('max').value)) || 8));
+    const planned = plan(state.profile, state.sheet, { max, upper: $('upper').checked, layer: Number($('layer').value) });
+    state.planned = planned;
+    const labels = planned.changes.filter((c) => c.kind === 'label').length;
+    const colours = planned.changes.length - labels;
+    const parts = [];
+    if (planned.changes.length) parts.push(`${plural(labels, 'name')} and ${plural(colours, 'colour')} will change.`);
+    else parts.push('Your profile already has these names and colours. Nothing to change.');
+    if (planned.same && planned.changes.length) parts.push(`${planned.same} already match.`);
+    if (planned.missing.length) parts.push(`${plural(planned.missing.length, 'control')} not found in this profile and left out.`);
+    if (planned.skipped.length) parts.push(`${plural(planned.skipped.length, 'colour')} left out (not an SSL 360\u00B0 colour).`);
+    parts.push('Everything else in the file stays as it is.');
+    $('summary').textContent = parts.join(' ');
+    $('download').disabled = !planned.changes.length;
+    $('s3').closest('.step').classList.toggle('done', planned.changes.length > 0);
+
+    $('changesBox').hidden = !planned.changes.length;
+    $('changesTitle').textContent = `What changes (${planned.changes.length})`;
+    $('changes').replaceChildren(...planned.changes.map((c) => {
+      const row = el('tr');
+      const was = el('td', 'was');
+      const next = el('td');
+      if (c.kind === 'colour') {
+        was.append(dot(SWATCH[c.before] || '#777'), c.before || 'none');
+        next.append(dot(SWATCH[c.after]), c.after);
+        if (c.luna) {
+          const from = el('span', 'from', 'LUNA');
+          from.append(dot(c.luna));
+          next.append(from);
+        }
+      } else {
+        was.textContent = c.before || '(empty)';
+        next.textContent = c.after;
+        if (c.full && c.full !== c.after && c.full.toUpperCase() !== c.after) next.append(el('span', 'full', c.full));
+      }
+      row.append(el('td', 'where', `${LAYER_NAMES[c.layer] || `Port ${c.layer}`} \u00B7 Ch ${c.channel} \u00B7 CC ${c.cc}`), was, next);
+      return row;
+    }));
+  }
+
+  // A page inside a frame (a preview) may not be allowed to download, and is never told so.
+  const framed = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+  let saved = '';                        // the object URL of the last file sent as a download
+
+  /** Drop the last download: its link would hand out a profile that no longer matches the page. */
+  function forget() {
+    if (saved) URL.revokeObjectURL(saved);
+    saved = '';
+    $('downloadHelp').hidden = true;
+    $('saveLink').removeAttribute('href');
+  }
+
+  /**
+   * Hand the changed profile to the user. With a Save window (Chrome, Comet, Edge; not in a
+   * frame) the page knows the file was written and where. Otherwise it can only start a
+   * download: the browser never says whether one was saved, so the note must not claim it.
+   */
+  async function download() {
+    if (!state.planned || !state.planned.changes.length) return;
+    const text = apply(state.xml, state.planned.changes);
+    const base = state.name.replace(/\.xml$/i, '').replace(/\s*\(\d+\)$/, '').replace(/[\s_-]*LABELS$/i, '') || 'SSL 360 MIDI CC profile';
+    const name = `${base} LABELS.xml`;
+    forget();
+    if (!framed && typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'SSL 360 MIDI CC profile', accept: { 'text/xml': ['.xml'] } }] });
+        note($('downloadNote'), 'Saving\u2026');
+        const out = await handle.createWritable();
+        await out.write(new Blob([text]));
+        await out.close();
+        note($('downloadNote'), `Saved as "${handle.name}" in the folder you chose.`, 'ok');
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          note($('downloadNote'), 'Not saved: the Save window was closed.');
+          return;
+        }
+        // No Save window after all (blocked, or not allowed here): send it as a download.
+      }
+    }
+    // octet-stream, so a browser that ignores the file name still saves it and does not show it.
+    saved = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+    const link = Object.assign(document.createElement('a'), { href: saved, download: name });
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    Object.assign($('saveLink'), { href: saved, download: name, textContent: name });
+    $('framedHelp').hidden = !framed;
+    $('downloadHelp').hidden = false;
+    note($('downloadNote'), framed
+      ? `Download sent, but this preview may have blocked it. If "${name}" is not in your Downloads folder, see below.`
+      : `Download started: look for "${name}" in your Downloads folder.`);
+  }
+
+  const drop = $('drop');
+  $('choose').onclick = () => $('file').click();
+  $('file').onchange = () => {
+    void take($('file').files[0]);
+    $('file').value = '';
+  };
+  for (const type of ['dragenter', 'dragover']) {
+    window.addEventListener(type, (e) => {
+      e.preventDefault();
+      drop.classList.add('over');
+    });
+  }
+  window.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) drop.classList.remove('over');
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    void take(e.dataTransfer && e.dataTransfer.files[0]);
+  });
+
+  $('sheet').addEventListener('input', readSheet);
+  $('paste').onclick = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      $('sheet').value = text;
+      readSheet();
+    } catch (e) {
+      $('sheet').focus();
+      note($('sheetNote'), 'The browser did not allow that. Click in the box and press Cmd+V.', 'bad');
+    }
+  };
+  $('clear').onclick = () => {
+    $('sheet').value = '';
+    readSheet();
+    $('sheet').focus();
+  };
+  for (const id of ['max', 'upper', 'layer']) $(id).addEventListener('input', refresh);
+  $('download').onclick = download;
+})();
+
+  </script>
+</body>
+</html>

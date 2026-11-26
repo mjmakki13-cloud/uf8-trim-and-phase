@@ -1,0 +1,21 @@
+{
+  "name": "uf8-trim-and-phase",
+  "private": true,
+  "license": "Apache-2.0",
+  "version": "0.5.2",
+  "type": "module",
+  "description": "UF8 Trim and Phase: a LUNA Add On for the SSL UF8 and UF1, built with @uaudio/luna-builder-sdk",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "serve": "ua-builder serve",
+    "install-addon": "ua-builder install",
+    "pack": "sh scripts/pack.sh"
+  },
+  "devDependencies": {
+    "@uaudio/luna-builder-sdk": "file:./luna-builder-sdk/plugins/ua-luna-builder",
+    "vite": "8.3.0",
+    "vitest": "5.0.1"
+  },
+  "repository": "github:mjmakki13-cloud/uf8-trim-and-phase"
+}

@@ -1,0 +1,7 @@
+node_modules/
+*.zip
+*.lunaaddon
+build/
+.vite/
+coverage/
+.DS_Store

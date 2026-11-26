@@ -1,0 +1,17 @@
+UF8 Trim and Phase (LUNA Add On)
+Copyright 2026 MoMakki Music
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use this
+project except in compliance with the License. A copy is in LICENSE, or at
+http://www.apache.org/licenses/LICENSE-2.0. Distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND.
+
+Includes the LUNA Builder SDK (vendor/luna.global.js), Copyright 2026 Universal Audio, Inc.,
+licensed under the Apache License, Version 2.0: see vendor/LICENSE and vendor/NOTICE.
+Universal Audio's Supplemental Terms for the LUNA Builder SDK also apply to the SDK:
+https://github.com/uaudio-labs/luna-builder-sdk/blob/main/SUPPLEMENTAL-TERMS.md
+
+UF8 Trim and Phase is an independent project, not affiliated with or endorsed by Solid
+State Logic or Universal Audio. SSL, UF8, UF1 and SSL 360° are trademarks of Solid State
+Logic; LUNA is a trademark of Universal Audio, Inc.; Neve, API, Studer and Ampex of their
+owners.
