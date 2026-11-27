@@ -116,15 +116,29 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
 .help li[hidden] { display: none; }
 .help a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 0.15em; overflow-wrap: anywhere; }
 
-  </style>
+/* The two jobs of the page. */
+.tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
+.tab { font: 500 var(--text-sm)/1 var(--font-body); color: var(--color-text-muted); background: transparent; border: 1px solid var(--color-border); border-radius: 999px; padding: var(--space-3) var(--space-4); min-height: 2.75rem; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
+.tab:hover { border-color: var(--color-text-muted); color: var(--color-text); }
+.tab[aria-selected='true'] { background: var(--color-surface-2); border-color: var(--color-primary); color: var(--color-text); }
+.tab .once { margin-left: var(--space-2); font-size: var(--text-xs); color: var(--color-text-muted); }
+[role='tabpanel'][hidden] { display: none; }
+</style>
 </head>
 <body>
   <main class="page">
     <header class="head">
       <p class="eyebrow">For the UF8 Trim and Phase Add On</p>
       <h1>UF8 label maker</h1>
-      <p class="lede">Puts your LUNA track names and colours into your SSL 360&deg; MIDI CC profile. Only those names and colours change. Your file stays in this browser; nothing is uploaded.</p>
+      <p class="lede">Puts your LUNA track names and colours into your SSL 360&deg; MIDI CC profile, and fills in the UF8&rsquo;s CC numbers the first time. Only those values change. Your files stay in this browser; nothing is uploaded.</p>
     </header>
+
+    <div class="tabs" role="tablist" aria-label="What to change">
+      <button type="button" role="tab" id="tabLabels" class="tab" aria-selected="true" aria-controls="panelLabels">Names and colours</button>
+      <button type="button" role="tab" id="tabCc" class="tab" aria-selected="false" aria-controls="panelCc" tabindex="-1">CC numbers <span class="once">set up once</span></button>
+    </div>
+
+    <div id="panelLabels" role="tabpanel" aria-labelledby="tabLabels">
 
     <section class="step" aria-labelledby="s1">
       <div class="num" aria-hidden="true">1</div>
@@ -205,6 +219,69 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
         </div>
       </div>
     </section>
+    </div>
+
+    <div id="panelCc" role="tabpanel" aria-labelledby="tabCc" hidden>
+    <section class="step" aria-labelledby="c1">
+      <div class="num" aria-hidden="true">1</div>
+      <div class="body">
+        <h2 id="c1">Your SSL 360&deg; UF8 profile</h2>
+        <p class="hint">In SSL 360&deg;, open the UF8 page. In the PROFILE box, above the MIDI CC box, press SAVE AS. Then drop that file here.</p>
+        <div id="ccDrop" class="drop">
+          <p id="ccDropText">Drop the UF8 profile (.xml) here</p>
+          <button type="button" id="ccChoose" class="btn">Choose file</button>
+          <input type="file" id="ccFile" accept=".xml,text/xml,application/xml" hidden>
+        </div>
+        <p id="ccFileNote" class="note" role="status"></p>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="c2">
+      <div class="num" aria-hidden="true">2</div>
+      <div class="body">
+        <h2 id="c2">The layer set to MIDI CC</h2>
+        <p class="hint">The CC numbers go on this layer of both UF8s. With one UF8, the second one&rsquo;s numbers do no harm.</p>
+        <label class="sr" for="ccLayer">Layer</label>
+        <select id="ccLayer">
+          <option value="2" selected>Layer 2</option>
+          <option value="1">Layer 1</option>
+          <option value="3">Layer 3</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="c3">
+      <div class="num" aria-hidden="true">3</div>
+      <div class="body">
+        <h2 id="c3">Download and load</h2>
+        <p id="ccSummary" class="hint" role="status">Add your UF8 profile to see what changes.</p>
+        <div class="row">
+          <button type="button" id="ccDownload" class="btn primary" disabled>Download profile</button>
+          <span id="ccDownloadNote" class="note inline" role="status"></span>
+        </div>
+        <div id="ccDownloadHelp" class="help" hidden>
+          <strong>Not in your Downloads?</strong>
+          <ul>
+            <li id="ccFramedHelp" hidden>This page is open inside a preview, and previews can block downloads. Save the &ldquo;UF8 Label Maker&rdquo; file to your Mac and open it from the Finder instead.</li>
+            <li>If the browser asked whether to allow downloads, choose Allow, then press Download profile again.</li>
+            <li>Or save it by hand: right-click <a id="ccSaveLink">the profile</a> and choose Download Linked File As (Safari) or Save Link As (Chrome).</li>
+            <li>The browser&rsquo;s own downloads list shows where it went: the arrow button at the top right of the window.</li>
+          </ul>
+        </div>
+        <p class="hint after">Then in SSL 360&deg;, press LOAD in the PROFILE box and choose the downloaded file. Keep the file you saved in step 1: loading it puts everything back. The UF1&rsquo;s CC numbers are not in this file; type those by hand.</p>
+
+        <div id="ccChangesBox" hidden>
+          <h3 id="ccChangesTitle">What changes</h3>
+          <div class="tablewrap" tabindex="0" role="region" aria-labelledby="ccChangesTitle">
+            <table>
+              <thead><tr><th scope="col">Control</th><th scope="col">Now</th><th scope="col">Becomes</th></tr></thead>
+              <tbody id="ccChanges"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+    </div>
   </main>
   <script>
 /*
@@ -359,20 +436,127 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
     return parts.join('');
   }
 
-  const api = { COLOURS, LAYER_NAMES, layerOf, readProfile, parseSheet, shorten, plan, apply, escapeXml, unescapeXml };
+  /*
+   * CC numbers. SSL 360's other file, the one PROFILE > SAVE AS gives on the UF8 page, says
+   * which CC number and MIDI channel each control sends on each page of each layer:
+   *   <b:Key>UF8.Layer{L}.Bank{page}.Tile{unit}.ViewModel.{Fader|Encoder|VPotSwitch|Switch}{n}
+   *          .MidiCcAndChannel.Config{P}PerDawControlMidiPort0</b:Key> ... <c:RealValue>
+   * The value is (channel - 1) * 128 + CC, or -1 for a control that sends nothing. SSL 360
+   * clears whatever a loaded file leaves out, so the user's own file is changed in place:
+   * only those numbers are rewritten.
+   */
+  const SETUP_KEY = /<b:Key>UF8\.Layer(\d)\.Bank(\d)\.Tile(\d)\.ViewModel\.(Fader|Encoder|VPotSwitch|Switch)(\d)\.MidiCcAndChannel\.Config\d+PerDawControlMidiPort0<\/b:Key>/g;
+  const SETUP_KINDS = ['Fader', 'Encoder', 'VPotSwitch', 'Switch'];
+  const KIND_NAMES = { Fader: 'Fader', Encoder: 'V-Pot', VPotSwitch: 'V-Pot push', Switch: 'Soft key' };
+  // The layout the Add On's instructions give: first CC of each kind and page 1's channel, per UF8.
+  const LAYOUT = [
+    { channel: 1, Fader: 1, Encoder: 9, VPotSwitch: 17, Switch: 25 },
+    { channel: 9, Fader: 9, Encoder: 17, VPotSwitch: 25, Switch: 33 },
+  ];
+  const PAGES = 5;
+
+  /** Find every control's CC number in a UF8 profile, or throw when the file has none. */
+  function readSetup(xml) {
+    const entries = new Map();
+    const twice = new Set();
+    SETUP_KEY.lastIndex = 0;
+    for (let m = SETUP_KEY.exec(xml); m; m = SETUP_KEY.exec(xml)) {
+      const [, layer, page, unit, kind, n] = m;
+      const id = `${layer}/${page}/${unit}/${kind}/${n}`;
+      const end = xml.indexOf('</b:Value>', m.index);
+      const open = xml.indexOf('<c:RealValue>', m.index);
+      const close = xml.indexOf('</c:RealValue>', open);
+      if (end < 0 || open < 0 || close < 0 || close > end) continue;
+      const value = Number(xml.slice(open + 13, close));
+      if (!Number.isInteger(value)) continue;
+      if (entries.has(id)) twice.add(id);
+      entries.set(id, { start: open + 13, stop: close, value });
+    }
+    for (const id of twice) entries.delete(id);
+    if (!entries.size) {
+      KEY.lastIndex = 0;
+      throw new Error(KEY.test(xml)
+        ? 'This is the names and colours file from the MIDI CC box. The CC numbers are in the other file: on SSL 360\u00B0\u2019s UF8 page, press SAVE AS in the PROFILE box.'
+        : 'This file has no UF8 CC numbers in it. On SSL 360\u00B0\u2019s UF8 page, press SAVE AS in the PROFILE box and use that file.');
+    }
+    const version = /SoftwareVersion[^>]*>([^<]+)</.exec(xml.slice(-400));
+    const layers = [...new Set([...entries.keys()].map((id) => Number(id.split('/')[0])))].sort((a, b) => a - b);
+    return { entries, version: version ? version[1] : '', count: entries.size, layers };
+  }
+
+  /** The number SSL 360 stores for a control of the layout, or -1 where the layout leaves it off. */
+  function layoutValue(unit, page, kind, n) {
+    const u = LAYOUT[unit - 1];
+    // Page 5 is tape and delay: the faders of both UF8s and the first UF8's soft keys.
+    const used = page < PAGES || kind === 'Fader' || (kind === 'Switch' && unit === 1);
+    return used ? (u.channel + page - 2) * 128 + u[kind] + n - 1 : -1;
+  }
+
+  /** "Ch 1 · CC 9" for a stored number, "Off" for a control that sends nothing. */
+  function describeCc(value) {
+    return value < 0 ? 'Off' : `Ch ${Math.floor(value / 128) + 1} \u00B7 CC ${value % 128}`;
+  }
+
+  /** What the layout changes on one layer of a UF8 profile: { changes, same, missing, total }. */
+  function planSetup(profile, { layer = 2 } = {}) {
+    const changes = [];
+    const missing = [];
+    let same = 0;
+    let total = 0;
+    for (let unit = 1; unit <= LAYOUT.length; unit++) {
+      for (let page = 1; page <= PAGES; page++) {
+        for (const kind of SETUP_KINDS) {
+          for (let n = 1; n <= 8; n++) {
+            total += 1;
+            const after = layoutValue(unit, page, kind, n);
+            const where = { layer, page, unit, kind, n, name: `${KIND_NAMES[kind]} ${n}` };
+            const entry = profile.entries.get(`${layer}/${page}/${unit}/${kind}/${n}`);
+            if (!entry) missing.push(where);
+            else if (entry.value === after) same += 1;
+            else changes.push({ ...where, before: entry.value, after, start: entry.start, stop: entry.stop });
+          }
+        }
+      }
+    }
+    return { changes, same, missing, total };
+  }
+
+  /** The UF8 profile's text with the CC numbers written in, built in one pass. */
+  function applySetup(xml, changes) {
+    const ordered = [...changes].sort((a, b) => a.start - b.start);
+    const parts = [];
+    let from = 0;
+    for (const change of ordered) {
+      parts.push(xml.slice(from, change.start), String(change.after));
+      from = change.stop;
+    }
+    parts.push(xml.slice(from));
+    return parts.join('');
+  }
+
+  /** Which of the two SSL 360 files this is: 'labels', 'setup' or ''. */
+  function kindOf(xml) {
+    SETUP_KEY.lastIndex = 0;
+    if (SETUP_KEY.test(xml)) return 'setup';
+    KEY.lastIndex = 0;
+    return KEY.test(xml) ? 'labels' : '';
+  }
+
+  const api = { COLOURS, LAYER_NAMES, layerOf, readProfile, parseSheet, shorten, plan, apply, escapeXml, unescapeXml,
+    LAYOUT, readSetup, layoutValue, describeCc, planSetup, applySetup, kindOf };
   root.LabelCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
-
-  </script>
+</script>
   <script>
 /* The page: reads the profile and the pasted text, shows what changes, and hands back the file. */
 (function () {
-  const { readProfile, parseSheet, plan, apply, LAYER_NAMES } = window.LabelCore;
+  const { readProfile, parseSheet, plan, apply, LAYER_NAMES, readSetup, planSetup, applySetup, describeCc, kindOf } = window.LabelCore;
   const $ = (id) => document.getElementById(id);
   // How SSL 360's twelve colours are drawn here (SSL publishes no values).
   const SWATCH = { White: '#f1efe9', Red: '#e5402f', Green: '#33b24a', Blue: '#3c74f0', Cyan: '#2fcbd8', Magenta: '#e044cf', Yellow: '#f2d32b', Orange: '#f28c28', Purple: '#8d55e6', LightGreen: '#a3e68f', Pink: '#f593bb', LightBlue: '#8fc6f6' };
   const state = { xml: '', name: '', profile: null, sheet: null, planned: null };
+  const cc = { xml: '', name: '', profile: null, planned: null };
 
   const note = (el, text, kind = '') => {
     el.textContent = text;
@@ -391,18 +575,100 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
     return node;
   };
 
+  /** Show one of the two jobs. */
+  function show(tab) {
+    for (const [id, panel] of [['tabLabels', 'panelLabels'], ['tabCc', 'panelCc']]) {
+      const on = id === tab;
+      $(id).setAttribute('aria-selected', String(on));
+      $(id).tabIndex = on ? 0 : -1;
+      $(panel).hidden = !on;
+    }
+  }
+  const onCc = () => !$('panelCc').hidden;
+
+  /** A dropped or chosen file: SSL 360 saves two kinds, and each belongs to one of the jobs. */
   async function take(file) {
     if (!file) return;
-    note($('fileNote'), 'Reading\u2026');
+    const here = onCc() ? $('ccFileNote') : $('fileNote');
+    note(here, 'Reading\u2026');
+    let xml;
     try {
       // Decoded so that every byte, a leading mark included, goes back as it came.
-      const xml = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
+      xml = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
+    } catch (e) {
+      note(here, 'That file could not be read.', 'bad');
+      return;
+    }
+    const kind = kindOf(xml);
+    const toCc = kind ? kind === 'setup' : onCc();
+    const moved = toCc !== onCc();
+    note(here, '');
+    show(toCc ? 'tabCc' : 'tabLabels');
+    if (toCc) takeSetup(xml, file.name, moved);
+    else takeLabels(xml, file.name, moved);
+  }
+
+  function takeSetup(xml, name, moved) {
+    try {
+      const profile = readSetup(xml);
+      Object.assign(cc, { xml, profile, name });
+      $('ccDropText').textContent = name;
+      $('ccDrop').classList.add('loaded');
+      $('ccChoose').textContent = 'Choose another';
+      note($('ccFileNote'), `${moved ? 'This is a UF8 profile, so it was opened under CC numbers. ' : ''}SSL 360\u00B0 UF8 profile${profile.version ? `, saved by version ${profile.version}` : ''}. ${profile.count.toLocaleString('en-US')} CC numbers found.`, 'ok');
+    } catch (e) {
+      Object.assign(cc, { xml: '', profile: null, name: '' });
+      $('ccDropText').textContent = 'Drop the UF8 profile (.xml) here';
+      $('ccDrop').classList.remove('loaded');
+      note($('ccFileNote'), e.message || 'That file could not be read.', 'bad');
+    }
+    refreshCc();
+  }
+
+  function refreshCc() {
+    $('c1').closest('.step').classList.toggle('done', Boolean(cc.profile));
+    $('c2').closest('.step').classList.toggle('done', Boolean(cc.profile));
+    note($('ccDownloadNote'), '');
+    ccSaver.forget();
+    cc.planned = null;
+    if (!cc.profile) {
+      $('ccSummary').textContent = 'Add your UF8 profile to see what changes.';
+      $('ccDownload').disabled = true;
+      $('ccChangesBox').hidden = true;
+      $('c3').closest('.step').classList.remove('done');
+      return;
+    }
+    const layer = Number($('ccLayer').value);
+    const planned = planSetup(cc.profile, { layer });
+    cc.planned = planned;
+    const parts = [];
+    if (planned.missing.length === planned.total) parts.push(`This profile has no Layer ${layer} CC numbers in it.`);
+    else if (planned.changes.length) parts.push(`${plural(planned.changes.length, 'CC number')} on Layer ${layer} will change.`);
+    else parts.push(`Layer ${layer} already has these CC numbers. Nothing to change.`);
+    if (planned.same && planned.changes.length) parts.push(`${planned.same} already match.`);
+    if (planned.missing.length && planned.missing.length < planned.total) parts.push(`${plural(planned.missing.length, 'control')} not found in this profile and left out.`);
+    if (planned.changes.length) parts.push('Everything else in the file stays as it is.');
+    $('ccSummary').textContent = parts.join(' ');
+    $('ccDownload').disabled = !planned.changes.length;
+    $('c3').closest('.step').classList.toggle('done', planned.changes.length > 0);
+    $('ccChangesBox').hidden = !planned.changes.length;
+    $('ccChangesTitle').textContent = `What changes (${planned.changes.length})`;
+    $('ccChanges').replaceChildren(...planned.changes.map((c) => {
+      const row = el('tr');
+      row.append(el('td', 'where', `Page ${c.page} \u00B7 UF8 ${c.unit} \u00B7 ${c.name}`), el('td', 'was', describeCc(c.before)), el('td', '', describeCc(c.after)));
+      return row;
+    }));
+  }
+
+  function takeLabels(xml, name, moved) {
+    const file = { name };
+    try {
       const profile = readProfile(xml);
       Object.assign(state, { xml, profile, name: file.name });
       $('dropText').textContent = file.name;
       $('drop').classList.add('loaded');
       $('choose').textContent = 'Choose another';
-      note($('fileNote'), `SSL 360\u00B0 profile${profile.version ? `, saved by version ${profile.version}` : ''}. ${profile.count.toLocaleString('en-US')} names and colours found.`, 'ok');
+      note($('fileNote'), `${moved ? 'This is a names and colours file, so it was opened here. ' : ''}SSL 360\u00B0 profile${profile.version ? `, saved by version ${profile.version}` : ''}. ${profile.count.toLocaleString('en-US')} names and colours found.`, 'ok');
     } catch (e) {
       Object.assign(state, { xml: '', profile: null, name: '' });
       $('dropText').textContent = 'Drop the profile (.xml) here';
@@ -489,65 +755,95 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
 
   // A page inside a frame (a preview) may not be allowed to download, and is never told so.
   const framed = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
-  let saved = '';                        // the object URL of the last file sent as a download
-
-  /** Drop the last download: its link would hand out a profile that no longer matches the page. */
-  function forget() {
-    if (saved) URL.revokeObjectURL(saved);
-    saved = '';
-    $('downloadHelp').hidden = true;
-    $('saveLink').removeAttribute('href');
-  }
 
   /**
-   * Hand the changed profile to the user. With a Save window (Chrome, Comet, Edge; not in a
-   * frame) the page knows the file was written and where. Otherwise it can only start a
-   * download: the browser never says whether one was saved, so the note must not claim it.
+   * Hands a changed file to the user, for one job's own note, help box and link. With a Save
+   * window (Chrome, Comet, Edge; not in a frame) the page knows the file was written and
+   * where. Otherwise it can only start a download: the browser never says whether one was
+   * saved, so the note must not claim it.
    */
+  function saver(ids, description) {
+    let saved = '';                      // the object URL of the last file sent as a download
+    /** Drop the last download: its link would hand out a file that no longer matches the page. */
+    function forget() {
+      if (saved) URL.revokeObjectURL(saved);
+      saved = '';
+      $(ids.help).hidden = true;
+      $(ids.link).removeAttribute('href');
+    }
+    async function save(text, name) {
+      forget();
+      if (!framed && typeof window.showSaveFilePicker === 'function') {
+        try {
+          const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description, accept: { 'text/xml': ['.xml'] } }] });
+          note($(ids.note), 'Saving\u2026');
+          const out = await handle.createWritable();
+          await out.write(new Blob([text]));
+          await out.close();
+          note($(ids.note), `Saved as "${handle.name}" in the folder you chose.`, 'ok');
+          return;
+        } catch (e) {
+          if (e && e.name === 'AbortError') {
+            note($(ids.note), 'Not saved: the Save window was closed.');
+            return;
+          }
+          // No Save window after all (blocked, or not allowed here): send it as a download.
+        }
+      }
+      // octet-stream, so a browser that ignores the file name still saves it and does not show it.
+      saved = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+      const link = Object.assign(document.createElement('a'), { href: saved, download: name });
+      link.style.display = 'none';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      Object.assign($(ids.link), { href: saved, download: name, textContent: name });
+      $(ids.framed).hidden = !framed;
+      $(ids.help).hidden = false;
+      note($(ids.note), framed
+        ? `Download sent, but this preview may have blocked it. If "${name}" is not in your Downloads folder, see below.`
+        : `Download started: look for "${name}" in your Downloads folder.`);
+    }
+    return { forget, save };
+  }
+  const labelSaver = saver({ note: 'downloadNote', help: 'downloadHelp', framed: 'framedHelp', link: 'saveLink' }, 'SSL 360 MIDI CC profile');
+  const ccSaver = saver({ note: 'ccDownloadNote', help: 'ccDownloadHelp', framed: 'ccFramedHelp', link: 'ccSaveLink' }, 'SSL 360 UF8 profile');
+  const forget = labelSaver.forget;
+
   async function download() {
     if (!state.planned || !state.planned.changes.length) return;
     const text = apply(state.xml, state.planned.changes);
     const base = state.name.replace(/\.xml$/i, '').replace(/\s*\(\d+\)$/, '').replace(/[\s_-]*LABELS$/i, '') || 'SSL 360 MIDI CC profile';
-    const name = `${base} LABELS.xml`;
-    forget();
-    if (!framed && typeof window.showSaveFilePicker === 'function') {
-      try {
-        const handle = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'SSL 360 MIDI CC profile', accept: { 'text/xml': ['.xml'] } }] });
-        note($('downloadNote'), 'Saving\u2026');
-        const out = await handle.createWritable();
-        await out.write(new Blob([text]));
-        await out.close();
-        note($('downloadNote'), `Saved as "${handle.name}" in the folder you chose.`, 'ok');
-        return;
-      } catch (e) {
-        if (e && e.name === 'AbortError') {
-          note($('downloadNote'), 'Not saved: the Save window was closed.');
-          return;
-        }
-        // No Save window after all (blocked, or not allowed here): send it as a download.
-      }
-    }
-    // octet-stream, so a browser that ignores the file name still saves it and does not show it.
-    saved = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
-    const link = Object.assign(document.createElement('a'), { href: saved, download: name });
-    link.style.display = 'none';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    Object.assign($('saveLink'), { href: saved, download: name, textContent: name });
-    $('framedHelp').hidden = !framed;
-    $('downloadHelp').hidden = false;
-    note($('downloadNote'), framed
-      ? `Download sent, but this preview may have blocked it. If "${name}" is not in your Downloads folder, see below.`
-      : `Download started: look for "${name}" in your Downloads folder.`);
+    await labelSaver.save(text, `${base} LABELS.xml`);
   }
 
-  const drop = $('drop');
-  $('choose').onclick = () => $('file').click();
-  $('file').onchange = () => {
-    void take($('file').files[0]);
-    $('file').value = '';
-  };
+  async function downloadCc() {
+    if (!cc.planned || !cc.planned.changes.length) return;
+    const text = applySetup(cc.xml, cc.planned.changes);
+    const base = cc.name.replace(/\.xml$/i, '').replace(/\s*\(\d+\)$/, '').replace(/[\s_-]*CC$/i, '') || 'SSL 360 UF8 profile';
+    await ccSaver.save(text, `${base} CC.xml`);
+  }
+
+  const drops = [$('drop'), $('ccDrop')];
+  const drop = { classList: { add: (c) => drops.forEach((d) => d.classList.add(c)), remove: (c) => drops.forEach((d) => d.classList.remove(c)) } };
+  for (const [button, input] of [['choose', 'file'], ['ccChoose', 'ccFile']]) {
+    $(button).onclick = () => $(input).click();
+    $(input).onchange = () => {
+      void take($(input).files[0]);
+      $(input).value = '';
+    };
+  }
+  for (const id of ['tabLabels', 'tabCc']) {
+    $(id).onclick = () => show(id);
+    $(id).onkeydown = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const other = id === 'tabLabels' ? 'tabCc' : 'tabLabels';
+      show(other);
+      $(other).focus();
+    };
+  }
+  $('ccLayer').addEventListener('input', refreshCc);
+  $('ccDownload').onclick = downloadCc;
   for (const type of ['dragenter', 'dragover']) {
     window.addEventListener(type, (e) => {
       e.preventDefault();
@@ -582,7 +878,6 @@ td .full { color: var(--color-text-muted); margin-left: var(--space-2); font-siz
   for (const id of ['max', 'upper', 'layer']) $(id).addEventListener('input', refresh);
   $('download').onclick = download;
 })();
-
-  </script>
+</script>
 </body>
 </html>

@@ -62,8 +62,20 @@ itself when you open your session.
 
 1. Set **Layer 2** of each UF8, and of the UF1, to **MIDI CC**. (Layer 1 or 3 also works;
    you choose the layer in step 2.)
-2. Give the UF8's controls these CC numbers. They are the same on every page; only the MIDI
-   channel changes from page to page.
+2. Give the UF8's controls their CC numbers. The quick way, with no typing:
+
+   1. On SSL 360°'s UF8 page, press **SAVE AS** in the **PROFILE** box.
+   2. Download `UF8-Label-Maker.html` from the [latest release](https://github.com/mjmakki13-cloud/uf8-trim-and-phase/releases/latest) and open it in
+      Chrome or another Chromium browser. Nothing is uploaded.
+   3. Click **CC numbers**, drop the file you just saved, choose your layer and click
+      **Download profile**.
+   4. In SSL 360°, press **LOAD** in the **PROFILE** box and choose the file it gave you.
+
+   Only the CC numbers on that layer change; your soft keys and other layers stay as they
+   are. Keep the file you saved first: loading it puts everything back.
+
+   Or type them by hand. They are the same on every page; only the MIDI channel changes from
+   page to page.
 
    | | First UF8 | Second UF8 |
    |---|---|---|
@@ -73,7 +85,8 @@ itself when you open your session.
    | Soft keys 1 to 8 | CC 25 to 32 | CC 33 to 40 |
    | MIDI channel on pages 1, 2, 3, 4, 5 | 1, 2, 3, 4, 5 | 9, 10, 11, 12, 13 |
 
-3. Give the UF1's controls these CC numbers, all on MIDI channel 16.
+3. Give the UF1's controls these CC numbers, all on MIDI channel 16. These are typed by
+   hand: the label maker does not set them.
 
    | UF1 page | V-Pots 1, 2 | Pushes 1, 2 | V-Pots 3, 4 | Pushes 3, 4 | Soft keys 1 to 4 |
    |---|---|---|---|---|---|
@@ -85,7 +98,7 @@ itself when you open your session.
 
    For the track selected in LUNA, also give the UF1's fader CC 1 and one free key CC 2.
 
-4. Save the profile. You need the saved file again for the names and colours.
+4. In the **MIDI CC** box, press **SAVE AS**. You need that file for the names and colours.
 
 Other CC numbers work too, because the Add On learns whatever your controls send. Keep two
 rules: each page of a UF8 sends the same CC numbers as its page 1, one MIDI channel higher
@@ -121,9 +134,9 @@ with a small page that runs in your web browser. Nothing is uploaded.
    Chrome or another Chromium browser.
 2. In the panel, under **UF8 setup › SSL 360° names and colours**, click **Copy names and
    colours**.
-3. In the label maker, drop your saved SSL 360° profile, paste, and click **Download
-   profile**.
-4. In SSL 360°, load the file it gave you.
+3. In the label maker, under **Names and colours**, drop the file you saved from the
+   **MIDI CC** box, paste, and click **Download profile**.
+4. In SSL 360°, press **LOAD** in the **MIDI CC** box and choose the file it gave you.
 
 You now have track names on the UF8's displays, LUNA's track colours on the UF8's soft keys,
 and each summing bus's name and colour on the UF1. Do it again when tracks are added,
@@ -163,8 +176,8 @@ renamed, moved or recoloured.
 
 ## Tested with
 
-Built and used with two UF8s and one UF1 on macOS. One UF8 on its own, and Windows, have not
-been tested.
+Built and used with two UF8s and one UF1 on macOS, with SSL 360° 2.1.12. One UF8 on its
+own, Windows, and other SSL 360° versions have not been tested.
 
 ## For developers
 
