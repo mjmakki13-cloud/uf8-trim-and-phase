@@ -45,6 +45,7 @@ const AddOnLogic = (() => {
   // The device setting is one of these keys, or one device's name.
   const LAYER_PORTS = { '': [5, 6, 7, 8], '@1': [1, 2, 3, 4], '@3': [9, 10, 11, 12] };
   const NEAR = 2;                     // CC steps within which the UF8 and LUNA count as agreeing
+  const SELECT_HOLD_MS = 1000;        // a track a fader just selected is not selected again within this
   const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
   const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
   const FEEDBACK_MS = 40;
@@ -113,10 +114,10 @@ const AddOnLogic = (() => {
       { id: `sumTrim${n + 1}`, kind: 'sumTrim', sum: n, label: `${where} ${pair * 2 + 2} (summing trim)` },
       { id: `sumA${n + 1}`, kind: 'sumKey', sum: n, which: 0, label: `${where} ${pair * 2 + 1} push` },
       { id: `sumB${n + 1}`, kind: 'sumKey', sum: n, which: 1, label: `${where} ${pair * 2 + 2} push` },
-      // The soft key above each of the two V-Pots: it edits nothing; it is learned so that its
-      // light can take the bus's colour (see labelSheet).
-      { id: `sumSa${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 1} (summing colour)` },
-      { id: `sumSb${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 2} (summing colour)` },
+      // The soft key above each of the two V-Pots: its light takes the bus's colour (see
+      // labelSheet), and a press selects the bus in LUNA (see selectInLuna).
+      { id: `sumSa${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 1} (bus colour, select bus)` },
+      { id: `sumSb${n + 1}`, kind: 'sumSoft', sum: n, label: `UF1 page ${page + 1}: soft key ${pair * 2 + 2} (bus colour, select bus)` },
     );
   }
   const SLOT = Object.fromEntries(SLOTS.map((s) => [s.id, s]));
@@ -313,6 +314,8 @@ const AddOnLogic = (() => {
         mode: saved.mode === 'jump' ? 'jump' : 'pickup',
         keys: saved.keys === 'momentary' ? 'momentary' : 'latching',
         feedback: saved.feedback === true,
+        // Moving a strip's fader also selects its track in LUNA, as a touch does on a DAW layer.
+        faderSelect: saved.faderSelect !== false,
         device: typeof saved.device === 'string' ? saved.device : '',
         units: saved.units === 1 ? 1 : 2,
         // Page 5's faders set track delay; this is how much of LUNA's range their travel covers.
@@ -344,7 +347,7 @@ const AddOnLogic = (() => {
     }
 
     /**
-     * Change `mode` ('pickup' | 'jump'), `keys` ('latching' | 'momentary'), `feedback` or
+     * Change `mode` ('pickup' | 'jump'), `keys` ('latching' | 'momentary'), `feedback`, `faderSelect` or
      * `units` (1 | 2 UF8s: 8 or 16 strips, and as many tracks to a page).
      */
     configure(change) {
@@ -791,15 +794,20 @@ const AddOnLogic = (() => {
       if (session !== this.session) return;         // a newer setSession is queued behind this
       // A move whose knob or fader now works another control (its strip shows another track,
       // its page another bus) is over.
-      const now = (id) => {
+      const at = (id, in_ = { strips, sums }) => {
         const [, kind, n] = /^([a-zA-Z]+?)(\d*)$/.exec(id);
-        if (kind === 'selTrim') return strips[SELECTED].trim[0];
-        if (kind === 'sumHr') return sums[n - 1].hr;
-        if (kind === 'sumTrim') return sums[n - 1].trim;
-        return strips[n - 1]?.[kind]?.[0];
+        if (kind === 'selTrim') return in_.strips[SELECTED]?.trim[0];
+        if (kind === 'sumHr') return in_.sums[n - 1]?.hr;
+        if (kind === 'sumTrim') return in_.sums[n - 1]?.trim;
+        return in_.strips[n - 1]?.[kind]?.[0];
       };
       for (const [id, gesture] of [...this.gestures]) {
-        if (now(id) !== gesture.controls[0]) await this.finish(id);
+        if (at(id) !== gesture.controls[0]) await this.finish(id);
+      }
+      // A knob or fader waiting to pick up keeps waiting while it still works the same control
+      // (the selection changing binds again without moving any strip).
+      for (const id of [...this.waiting.keys()]) {
+        if (at(id) !== at(id, this)) this.waiting.delete(id);
       }
       for (const off of this.stripOffs.splice(0)) off();
       this.strips = strips;
@@ -807,7 +815,6 @@ const AddOnLogic = (() => {
       this.deck = deck;
       this.sums = sums;
       this.buses = buses;
-      this.waiting.clear();
       const changed = () => this.changed();
       const seen = new Set();
       // A tape machine put on a track, or taken off it, changes what the strip can reach.
@@ -998,7 +1005,7 @@ const AddOnLogic = (() => {
     /**
      * One message from the UF8: a controller change, or with `pc` a program change (a key
      * that sends one has no value; it counts as pressed). Resolves to what it did: 'trim',
-     * 'sat', 'reset', 'phase', 'tape', 'tape-page', 'learned', 'pickup' (waiting for the
+     * 'sat', 'reset', 'phase', 'tape', 'tape-page', 'select', 'learned', 'pickup' (waiting for the
      * control to reach LUNA's value), or why nothing happened.
      */
     receive(port, channel, number, value, pc = false) {
@@ -1048,6 +1055,7 @@ const AddOnLogic = (() => {
           this.notify();
           return 'no-track';
         }
+        await this.faderSelects(strip);
         if (!strip.delay.length) return 'no-control';
         return this.move(`delay${slot.strip + 1}`, 'delay', strip.delay, before, value, this.settings.delayRange);
       }
@@ -1074,6 +1082,7 @@ const AddOnLogic = (() => {
         return 'reset';
       }
       if (pc) return 'no-value';
+      if (slot.kind === 'sat') await this.faderSelects(strip);
       const controls = slot.kind === 'sat' ? strip.sat : strip.trim;
       if (!controls.length) return 'no-control';
       // After a trim reset the V-Pot carries on from the reset value (see resetTrim).
@@ -1090,8 +1099,8 @@ const AddOnLogic = (() => {
         this.sumPage = page;
         this.notify();
       }
-      if (slot.kind === 'sumSoft') return 'colour-only';
       if (!sum.channel) return 'no-bus';
+      if (slot.kind === 'sumSoft') return this.pressed(value, pc) ? this.selectInLuna(sum.channel) : 'release';
       if (slot.kind === 'sumKey') {
         if (!this.pressed(value, pc)) return 'release';
         return this.pressSum(slot.sum, this.settings.sumKeys[slot.which]);
@@ -1103,6 +1112,43 @@ const AddOnLogic = (() => {
       const offset = this.offsets.get(key) ?? 0;
       const shift = (v) => (v === undefined ? undefined : Math.max(0, Math.min(127, v + offset)));
       return this.move(slot.id, 'summing', [control], shift(before), shift(value));
+    }
+
+    /**
+     * A strip's fader moved: with the `faderSelect` setting its track becomes the one selected
+     * in LUNA. The MIDI CC layer sends nothing for a touch alone, so the first step of a move
+     * stands in for it. A track that is already the only one selected is left alone, and so
+     * is one this just selected (LUNA takes a moment to report the selection back).
+     */
+    async faderSelects(strip) {
+      const context = this.session?.context;
+      if (!this.settings.faderSelect || !context || !strip.track) return false;
+      const id = strip.track.id;
+      const selected = context.selectionTracks.value ?? [];
+      if (context.lastSelectedTrack.value === id && selected.length === 1 && selected[0] === id) return false;
+      if (this.picked && this.picked.id === id && this.now() - this.picked.at < SELECT_HOLD_MS) return false;
+      this.picked = { id, at: this.now() };
+      try {
+        await this.selectInLuna(strip.track);
+      } catch (e) {
+        this.fail(e);                               // the fader still does its own work
+      }
+      return true;
+    }
+
+    /**
+     * Select `channel` (a track or a bus) in LUNA, as clicking it there does: it becomes the
+     * only selected channel and the one LUNA counts as selected last. Buses have no playlist,
+     * so none stays selected; the range and LUNA's focus are left alone. No undo entry
+     * (docs/EVIDENCE.md, fact 74).
+     */
+    async selectInLuna(channel) {
+      const context = this.session?.context;
+      if (!context) return 'no-session';
+      const lane = this.session.tracks.byId(channel.id) ? this.session.playlistFor(channel) : undefined;
+      await context.select({ trackUids: [channel.id], playlistUids: lane ? [lane.id] : [] });
+      await context.lastSelectedTrack.set(channel.id);
+      return 'select';
     }
 
     /** One press of a UF1 V-Pot, or of the panel: `action` (a SUM_ACTIONS key) on bus `index`'s summing (see SUMS). */
@@ -1612,6 +1658,7 @@ const AddOnLogic = (() => {
         mode: this.settings.mode,
         keys: this.settings.keys,
         feedback: this.settings.feedback,
+        faderSelect: this.settings.faderSelect,
         activity: this.activity,
         notice: this.notice,
         error: this.error,

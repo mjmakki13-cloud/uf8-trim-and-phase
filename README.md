@@ -22,6 +22,7 @@ controllers.
 | Push the V-Pot | Trim back to 0 dB |
 | Soft key above the display | Phase invert on or off |
 | Fader, pages 1 to 4 | Tape saturation of that strip's track |
+| Moving any fader | Also selects that strip's track in LUNA (can be turned off) |
 | PAGE keys, pages 1 to 4 | The next 16 tracks (the next 8 with one UF8) |
 | Page 5, soft keys 1 to 8 | Tape machine of the track selected in LUNA |
 | Page 5, faders | Track delay |
@@ -32,7 +33,7 @@ controllers.
 | V-Pots 3 and 4 | Headroom and trim of the page's second summing bus |
 | Push V-Pot 1 or 3 | Summing on or off for that bus |
 | Push V-Pot 2 or 4 | Impedance (Neve Summing) |
-| Soft keys 1 to 4 | Light up in the colour of the bus below them |
+| Soft keys 1 to 4 | Light up in the colour of the bus below them. A press selects that bus in LUNA |
 | PAGE keys, pages 1 to 5 | Two summing buses per page, ten in all |
 | Fader and one key (optional) | Trim and phase of the track selected in LUNA |
 
@@ -154,6 +155,13 @@ renamed, moved or recoloured.
   the track selected in LUNA. A fader has 128 steps, about 8 ms each over LUNA's 0 to
   1000 ms. **Delay faders** under UF8 setup makes the full travel cover a tenth or a
   hundredth of that, for finer steps.
+- **Selecting from the UF8.** Move a strip's fader and its track becomes the selected track
+  in LUNA, so the tape keys and the UF1's fader work on it. The MIDI CC layer sends nothing
+  for a touch alone, so it takes a small move. With Pick up, a nudge away from LUNA's value
+  selects the track and changes nothing else. **Moving a fader selects its track in LUNA**
+  under UF8 setup turns this off.
+- **Selecting from the UF1.** Press a soft key and the bus below it becomes the selected
+  one in LUNA.
 - **Summing buses.** Left on Automatic, the buses that have summing fill the UF1's pages in
   order, Main first, two to a page. Under UF8 setup you can give any pair of V-Pots a bus by
   name, and change what the pushes do.
@@ -167,7 +175,8 @@ renamed, moved or recoloured.
   profile is loaded.
 - Colours are the nearest of SSL 360°'s twelve. Names are shortened to 8 characters; the
   label maker's Options change that.
-- The UF1's soft keys only show the bus colour. Pressing them changes nothing in LUNA.
+- Selecting from the UF8 or UF1 changes only which track or bus is selected. The Add On
+  has no way to scroll LUNA's window to it.
 - The UF8's faders and rings do not follow changes made in LUNA unless **Send values back
   to the UF8 (experimental)** is on.
 - If a tape or summing control does nothing, select a track with tape, click **Read** under

@@ -278,6 +278,7 @@ function paintSetup(view) {
   $('keysNote').textContent = view.keys === 'latching'
     ? 'Every press acts once. This is how the MIDI CC layer sends keys.'
     : 'Acts on press only and ignores the release. Use this if every press acts twice.';
+  $('faderSelect').checked = view.faderSelect;
   $('feedback').checked = view.feedback;
   $('feedbackNote').textContent = view.feedback && view.listening.length && !view.canSend
     ? 'LUNA lists no MIDI output for these ports, so nothing can be sent.'
@@ -358,6 +359,10 @@ $('learnCancel').onclick = () => surface.cancelLearn();
 for (const button of $('delayRange').children) button.onclick = () => void surface.configure({ delayRange: Number(button.dataset.value) });
 for (const button of $('mode').children) button.onclick = () => surface.configure({ mode: button.dataset.value });
 for (const button of $('keys').children) button.onclick = () => surface.configure({ keys: button.dataset.value });
+$('faderSelect').onchange = () => {
+  surface.configure({ faderSelect: $('faderSelect').checked });
+  $('faderSelect').blur();
+};
 $('feedback').onchange = () => {
   surface.configure({ feedback: $('feedback').checked });
   $('feedback').blur();

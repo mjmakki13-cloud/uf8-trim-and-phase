@@ -205,7 +205,7 @@
           <button data-learn="sum" data-sum="9" style="flex: 1" title="UF1 page 4, V-Pots 3 and 4">4</button>
           <button data-learn="sum" data-sum="10" style="flex: 1" title="UF1 page 5, V-Pots 3 and 4">5</button>
         </div>
-        <div class="group">UF1 soft keys, for the summing colours: one button for each UF1 page. Press soft key 1, 2, 3, 4</div>
+        <div class="group">UF1 soft keys, for the bus colours and to select the bus: one button for each UF1 page. Press soft key 1, 2, 3, 4</div>
         <div class="buttons">
           <button data-learn="soft" data-page="1" style="flex: 1" title="UF1 page 1, soft keys 1 to 4">1</button>
           <button data-learn="soft" data-page="2" style="flex: 1" title="UF1 page 2, soft keys 1 to 4">2</button>
@@ -265,6 +265,11 @@
           <button data-value="momentary">Momentary</button>
         </div>
         <div class="note" id="keysNote"></div>
+      </div>
+
+      <div class="field">
+        <label class="check"><input type="checkbox" id="faderSelect"> <span>Moving a fader selects its track in LUNA</span></label>
+        <div class="note">The MIDI CC layer sends nothing for a touch alone, so nudge the fader. The UF1's soft keys select their bus either way.</div>
       </div>
 
       <div class="field">

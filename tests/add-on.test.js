@@ -916,6 +916,50 @@ describe('UF8 Trim and Phase', () => {
     again.dispose();
   });
 
+  it('selects a strip\'s track in LUNA when its fader moves, and only then', async () => {
+    const ctx = await connected({ tape: ['Kick', 'Snare'], setup: (engine) => ['Kick', 'Hat'].forEach((id) => addDelay(engine, id)) });
+    const selection = () => [ctx.engine.value(CONTEXT, 'selection_tracks'), ctx.engine.value(CONTEXT, 'last_selected_track')];
+    const selects = () => writes(ctx).filter((r) => r.path.startsWith(CONTEXT)).length;
+    const range = () => [ctx.engine.value(CONTEXT, 'selection_start'), ctx.engine.value(CONTEXT, 'selection_stop'), ctx.engine.value(CONTEXT, 'focus')];
+    const rangeBefore = range();
+    const satBefore = saturation(ctx, 'Snare');
+    // A V-Pot, its push and a soft key select nothing.
+    const none = selection();
+    await uf8(ctx, [[CC.trim + 1, 64], [CC.reset + 1, 127], [CC.phase + 1, 127]]);
+    expect(selection()).toEqual(none);
+    expect(selects()).toBe(0);
+    // The fader far from the saturation is waiting to pick up: it changes nothing but the selection.
+    expect(await ctx.surface.receive('5', 0, CC.sat + 1, 120)).toBe('pickup');
+    await quiet(ctx);
+    expect(selection()).toEqual([['Snare'], 'Snare']);
+    expect(saturation(ctx, 'Snare')).toBe(satBefore);
+    expect(ctx.surface.view().strips[1].satWaiting).toBe('down');  // the hint outlives the selection changing
+    expect(ctx.surface.view().selected.name).toBe('Snare');        // the selected-track pair and the tape keys follow
+    // It selects once: the rest of the move writes no selection.
+    const once = selects();
+    await uf8(ctx, [[CC.sat + 1, 119], [CC.sat + 1, 118]]);
+    expect(selects()).toBe(once);
+    // A track with no tape has no saturation to move, and is selected all the same.
+    expect(await ctx.surface.receive('5', 0, CC.sat + 2, 50)).toBe('no-control');
+    await quiet(ctx);
+    expect(selection()).toEqual([['Hat'], 'Hat']);
+    // Page 5's delay faders select too.
+    expect(await ctx.surface.receive('5', 4, CC.sat, 0)).toBe('delay');
+    await quiet(ctx);
+    expect(selection()).toEqual([['Kick'], 'Kick']);
+    expect(range()).toEqual(rangeBefore);                         // the range and LUNA's focus are left alone
+    expect(ctx.engine.undoStack?.length ?? 0).toBe(0);
+    // Turned off, a fader only moves its own control.
+    await ctx.surface.configure({ faderSelect: false, mode: 'jump' });
+    expect(ctx.surface.view().faderSelect).toBe(false);
+    await uf8(ctx, [[CC.sat + 1, 64]]);
+    await released(ctx);
+    expect(saturation(ctx, 'Snare')).toBeCloseTo(64 / 127, 6);
+    expect(selection()).toEqual([['Kick'], 'Kick']);
+    expect(logic.Surface.clean({}).faderSelect).toBe(true);        // on unless turned off
+    expect(logic.Surface.clean({ faderSelect: false }).faderSelect).toBe(false);
+  });
+
   it('sets track delay from the faders on page 5, for the page of strips holding the selected track', async () => {
     const ctx = await connected({
       names: NAMES20, tape: ['T9'], settings: { mode: 'jump' },
@@ -931,10 +975,13 @@ describe('UF8 Trim and Phase', () => {
     expect(ctx.surface.view().strips[0]).toMatchObject({ number: 9, name: 'T9', hasDelay: true });
     expect(ctx.engine.touches).toEqual([`${delayPath('T9')}:on`, `${delayPath('T9')}:off`]);   // one undo step
     // A track with no delay control is left alone, and so is everything by a V-Pot or a soft key.
-    const before = writes(ctx).length;
+    // (The fader still selects its track, T11: that is the only thing written.)
+    const edits = () => writes(ctx).filter((r) => !r.path.startsWith(CONTEXT)).length;
+    const before = edits();
     expect(await ctx.surface.receive('5', 4, CC.sat + 2, 64)).toBe('no-control');
     expect(await ctx.surface.receive('5', 4, CC.trim, 64)).toBe('tape-page');
-    expect(writes(ctx).length).toBe(before);
+    expect(edits()).toBe(before);
+    expect(ctx.engine.value(CONTEXT, 'last_selected_track')).toBe('T11');
 
     // The selection moving to another page of strips takes the faders with it.
     await selectInLuna(ctx, 'T3');
@@ -1146,12 +1193,28 @@ describe('UF8 Trim and Phase', () => {
     expect(item(16, 71)).toEqual([{ port: '5', channel: 16, cc: 71, colour: 'White', luna: '' }]);   // no bus here
     expect(item(16, 72)).toEqual([]);                              // never learned
     expect(sheet.items.length).toBe(7 * 4 + 7 * 4 + 6 + 5);
-    // A soft key edits nothing: it only shows which UF1 page is up.
+    // A soft key changes no summing value. It shows which UF1 page is up, and a press selects
+    // its bus in LUNA (a latching key's "off" message is a press too); a key with no bus under
+    // it, and a momentary key's release, select nothing.
     const before = JSON.stringify(ctx.surface.view().summing.rows);
-    expect(await ctx.surface.receive('5', 15, 71, 127)).toBe('colour-only');
+    const selection = () => [ctx.engine.value(CONTEXT, 'selection_tracks'), ctx.engine.value(CONTEXT, 'last_selected_track'), ctx.engine.value(CONTEXT, 'selection_playlists')];
+    const [tracksBefore, lastBefore] = selection();
+    const range = () => [ctx.engine.value(CONTEXT, 'selection_start'), ctx.engine.value(CONTEXT, 'selection_stop'), ctx.engine.value(CONTEXT, 'focus')];
+    const rangeBefore = range();
+    expect(await ctx.surface.receive('5', 15, 71, 127)).toBe('no-bus');
     expect(ctx.surface.view().summing.page).toBe(1);
-    expect(await ctx.surface.receive('5', 15, 63, 127)).toBe('colour-only');
-    expect(await ctx.surface.receive('5', 15, 63, 0)).toBe('colour-only');
+    expect(selection().slice(0, 2)).toEqual([tracksBefore, lastBefore]);
+    expect(await ctx.surface.receive('5', 15, 63, 127)).toBe('select');
+    expect(selection()).toEqual([['Drums'], 'Drums', []]);
+    expect(await ctx.surface.receive('5', 15, 62, 0)).toBe('select');     // the second key above the Main output, latching
+    expect(selection()).toEqual([['master_abc'], 'master_abc', []]);
+    await ctx.surface.configure({ keys: 'momentary' });
+    expect(await ctx.surface.receive('5', 15, 63, 0)).toBe('release');
+    expect(selection()).toEqual([['master_abc'], 'master_abc', []]);
+    expect(await ctx.surface.receive('5', 15, 64, 127)).toBe('select');
+    expect(selection()).toEqual([['Drums'], 'Drums', []]);
+    expect(range()).toEqual(rangeBefore);                         // the range and LUNA's focus are left alone
+    expect(ctx.engine.undoStack?.length ?? 0).toBe(0);
     expect(ctx.surface.view().summing.page).toBe(0);
     expect(JSON.stringify(ctx.surface.view().summing.rows)).toBe(before);
     // With only its soft keys learned, a bus still counts.
@@ -1200,15 +1263,15 @@ describe('UF8 Trim and Phase', () => {
     // The page's four soft keys, left to right; one cannot take a V-Pot's controller.
     ctx.clock.ms += 5_000;
     ctx.surface.learn(['sumSa1', 'sumSb1', 'sumSa6', 'sumSb6']);
-    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 1 (summing colour)');
+    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 1 (bus colour, select bus)');
     expect(await ctx.surface.receive('5', 15, 15, 127)).toBe('learn-clash');
     expect(await ctx.surface.receive('5', 15, 61, 127)).toBe('learned');
     expect(await ctx.surface.receive('5', 15, 61, 0)).toBe('learn-repeat');     // its release
-    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 2 (summing colour)');
+    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 2 (bus colour, select bus)');
     expect(await ctx.surface.receive('5', 15, 62, 127)).toBe('learned');
-    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 3 (summing colour)');
+    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 3 (bus colour, select bus)');
     expect(await ctx.surface.receive('5', 15, 63, 127)).toBe('learned');
-    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 4 (summing colour)');
+    expect(ctx.surface.view().learning.label).toBe('UF1 page 1: soft key 4 (bus colour, select bus)');
     expect(await ctx.surface.receive('5', 15, 64, 127)).toBe('learned');
     expect(ctx.surface.view().learning).toBe(null);
     expect(ctx.surface.view().mapped).toMatchObject({ sumSa1: expect.stringContaining('61'), sumSb1: expect.stringContaining('62'), sumSa6: expect.stringContaining('63'), sumSb6: expect.stringContaining('64') });
