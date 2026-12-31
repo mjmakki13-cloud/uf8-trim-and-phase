@@ -26,6 +26,7 @@ controllers.
 | PAGE keys, pages 1 to 4 | The next 16 tracks (the next 8 with one UF8) |
 | Page 5, soft keys 1 to 8 | Tape machine of the track selected in LUNA |
 | SEND/PLUG-IN 1, any page | Tape on or off for the track selected in LUNA |
+| SEND/PLUG-IN 2 and 3, any page | Next and previous output for the track selected in LUNA (Main, then each bus) |
 | Page 5, faders | Track delay |
 
 | On the UF1 | In LUNA |
@@ -122,6 +123,10 @@ In the panel, open **UF8 setup**.
    page 1, then once on each of pages 2, 3, 4 and 5. SSL 360° can have the key send
    something different on each page, so each page is learned. With a second UF8, its
    button is next to it.
+   For the output keys: in SSL 360°, give SEND/PLUG-IN 2 the Program number 1 and
+   SEND/PLUG-IN 3 the Program number 2, on every page. Then click **SEND/PLUG-IN 2: next
+   output** and press the key once, and the same for **SEND/PLUG-IN 3: previous output**.
+   Each is learned once and works from every page.
 9. On the UF1, for each of its five pages: go to the page, click that page's number in the
    three **UF1** rows, one row at a time, and move the controls the row names.
 10. Optional: click **Selected trim** and move the UF1's fader, then click **Selected phase**
@@ -156,6 +161,10 @@ renamed, moved or recoloured.
   page before the control acts, so the edit lands on the right track.
 - **Tape on or off, from any page.** Select a track, by moving its fader or in LUNA, then
   press **SEND/PLUG-IN 1**. It is the same switch as tape key 1 on page 5.
+- **Output, from any page.** Select a track, then press **SEND/PLUG-IN 2** for its next
+  output or **SEND/PLUG-IN 3** for the one before. It steps through Main and then each bus,
+  and goes round. The panel shows the output under the selected track, with the same two
+  buttons. Hardware outputs are not in the list.
 - **Tape keys (UF8 page 5).** 1 tape on or off, 2 tape type, 3 speed (IPS), 4 CAL, 5 the
   ATR-102's extra controls, 6 Auto Cal, 7 Noise, 8 NAB. They work the tape machine of the
   track selected in LUNA. Type, speed and CAL belong to the machine, so they change for

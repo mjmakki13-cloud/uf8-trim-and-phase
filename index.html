@@ -81,6 +81,10 @@
     .strip.selected { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 9px 9px 10px; grid-template-columns: minmax(0, 1fr) 90px 40px; column-gap: 8px; }
     #tapeHead { margin-top: 8px; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #tapeMachine { color: var(--dim); font-size: 12px; margin-bottom: 6px; min-height: 16px; }
+    #outputRow { display: grid; grid-template-columns: auto minmax(0, 1fr) 40px 40px; align-items: center; column-gap: 8px; margin-top: 4px; padding: 6px 9px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; }
+    #outputRow .lbl { color: var(--dim); font-size: 12px; }
+    #outputName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #outputRow button { height: 28px; padding: 0; font-size: 12px; }
     .tapekey { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; width: 100%; text-align: left; margin-top: 4px; padding: 7px 9px; background: var(--panel); border-color: var(--line); }
     .tapekey .n { color: var(--accent); font-weight: 600; }
     .tapekey .v { font: 12px Menlo, ui-monospace, monospace; color: var(--text); white-space: nowrap; }
@@ -127,6 +131,12 @@
 
     <h2>Selected track</h2>
     <div id="selected"></div>
+    <div id="outputRow" hidden>
+      <span class="lbl">Output</span>
+      <span id="outputName"></span>
+      <button id="outputPrev" title="Previous output">&#9664;</button>
+      <button id="outputNext" title="Next output">&#9654;</button>
+    </div>
 
     <div id="pages" role="group" aria-label="UF8 page">
       <button data-page="0">1</button>
@@ -196,6 +206,11 @@
         <div class="buttons">
           <button data-learn="tapeOn" data-from="1">First UF8: SEND/PLUG-IN 1</button>
           <button class="second" data-learn="tapeOn" data-from="6">Second UF8: SEND/PLUG-IN 1</button>
+        </div>
+        <div class="group">Output of the selected track, from any page. First give SEND/PLUG-IN 2 and 3 their own Program numbers in SSL 360&deg; (1 and 2). Then click a button and press its key once</div>
+        <div class="buttons">
+          <button data-learn="outNext">SEND/PLUG-IN 2: next output</button>
+          <button data-learn="outPrev">SEND/PLUG-IN 3: previous output</button>
         </div>
         <div class="group">UF1 summing, V-Pots 1 and 2: one button for each UF1 page. Turn V-Pot 1, turn V-Pot 2, push V-Pot 1, push V-Pot 2</div>
         <div class="buttons">

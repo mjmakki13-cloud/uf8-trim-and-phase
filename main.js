@@ -53,6 +53,10 @@ const tapeRows = TAPE_KEYS.map((key) => {
 });
 $('tapeKeys').append(...tapeRows.map((r) => r.row));
 
+// The selected track's output: the same two steps the output keys make.
+$('outputPrev').onclick = () => void surface.stepOutput(-1);
+$('outputNext').onclick = () => void surface.stepOutput(1);
+
 // The summing rows: two for each UF1 page, its V-Pots 1-2 and its V-Pots 3-4. `index` is the
 // bus's number in AddOnLogic (0-4 are the V-Pots 1-2 of pages 1-5, 5-9 the V-Pots 3-4).
 const sumPlace = (index) => ({ page: index % UF1_PAGES, pair: Math.floor(index / UF1_PAGES) });
@@ -304,6 +308,10 @@ function paint() {
   const view = surface.view();
   paintStatus(view);
   paintStrip(selectedRow, view.selected, view.session ? 'Select a track in LUNA' : '');
+  $('outputRow').hidden = !view.output.hasTrack;
+  $('outputName').textContent = view.output.name;
+  $('outputRow').title = view.output.choices.length ? `Steps through: ${view.output.choices.join(', ')}` : 'No bus to route to';
+  for (const id of ['outputPrev', 'outputNext']) $(id).disabled = view.output.choices.length < 1;
   rows.forEach((parts, i) => {
     parts.row.hidden = i >= view.strips.length;
     if (i < view.strips.length) paintStrip(parts, view.strips[i], '', view.page.tape);

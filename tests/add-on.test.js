@@ -1050,6 +1050,133 @@ describe('UF8 Trim and Phase', () => {
     expect(report).toContain('Tape slot and all below it: {');
   });
 
+  it('steps the selected track\'s output through Main and the buses from two SEND/PLUG-IN keys', async () => {
+    const main = (id) => `/sessions/abc/tracks/${id}/outputs/main`;
+    const route = (engine, id, bus) => {
+      engine.setValue(main(id), 'assignments', []);
+      engine.addAssignment(main(id), bus, `/sessions/abc/buses/${bus}`);
+    };
+    let refuse = false;
+    const ctx = await connected({
+      map: { tapeOn1: '5|0:p0', outNext: '5|0:p1', outPrev: '5|0:p2' },
+      tape: ['Kick'],
+      machines: true,
+      setup: (engine) => {
+        engine.addBus('abc', 'Drums', { name: 'Drums' });
+        engine.addBus('abc', 'FX', { name: 'FX' });
+        // As LUNA has a new track: its main output on the Main bus.
+        for (const id of ['Kick', 'Snare']) route(engine, id, 'master_abc');
+        const begin = engine.nodes.get('/sessions/abc').commands.get('begin_transaction');
+        engine.nodes.get('/sessions/abc').commands.set('begin_transaction', (data, e) => {
+          if (refuse) throw Object.assign(new Error('busy'), { code: 'uasrv.invalid_object' });
+          return begin(data, e);
+        });
+      },
+    });
+    const goes = (id) => ctx.engine.value(main(id), 'assignments').map((row) => row.name);
+    const output = () => ctx.surface.view().output;
+    // One press as a real UF8 sends it: the program change on several channels, with bank selects.
+    const press = async (program) => {
+      ctx.engine.receiveMidi('p5', [5, 12, 0].flatMap((channel) => [[0xb0 + channel, 0, 0], [0xb0 + channel, 32, 0], [0xc0 + channel, program, 0]]));
+      await quiet(ctx);
+      ctx.clock.ms += 1000;
+    };
+    await selectInLuna(ctx, 'Kick');
+    expect(output()).toMatchObject({ hasTrack: true, name: 'Main Output', choices: ['Main Output', 'Drums', 'FX'], at: 0 });
+
+    await press(1);                                   // next: one step for the whole press
+    expect(goes('Kick')).toEqual(['Drums']);
+    expect(output()).toMatchObject({ name: 'Drums', at: 1 });
+    await press(1);
+    expect(goes('Kick')).toEqual(['FX']);
+    await press(1);                                   // round to the start
+    expect(goes('Kick')).toEqual(['Main Output']);
+    await press(2);                                   // previous: back round to the end
+    expect(goes('Kick')).toEqual(['FX']);
+    await ctx.surface.stepOutput(-1);                 // the panel's buttons do the same
+    await quiet(ctx);
+    expect(goes('Kick')).toEqual(['Drums']);
+    await ctx.surface.stepOutput(1);
+    await quiet(ctx);
+    expect(goes('Kick')).toEqual(['FX']);
+    expect(goes('Snare')).toEqual(['Main Output']);   // only the selected track
+    expect(ctx.engine.value('/sessions/abc/tracks/Kick/effects/tape', 'enabled')).toBe(true);
+
+    // SEND/PLUG-IN 1 still switches the tape, and is not an output key.
+    await press(0);
+    expect(goes('Kick')).toEqual(['FX']);
+    expect(ctx.surface.view().tape.keys[0].value).toBe('Off');
+
+    // An output changed in LUNA shows in the panel.
+    route(ctx.engine, 'Kick', 'Drums');
+    await quiet(ctx);
+    expect(output().name).toBe('Drums');
+
+    // LUNA refusing the one-step way: the two commands by themselves do it.
+    refuse = true;
+    await press(1);
+    expect(goes('Kick')).toEqual(['FX']);
+    expect(ctx.surface.view().error).toBe('');
+    refuse = false;
+
+    // A selected bus is stepped too, and never onto itself.
+    await selectInLuna(ctx, 'Drums');
+    expect(output().choices).toEqual(['Main Output', 'FX']);
+
+    const report = ctx.surface.report();
+    expect(report).toContain('Output of the selected track:');
+    expect(report).toMatch(/Kick: Main Output -> Drums: done/);
+    expect(report).toMatch(/Kick: Drums -> FX: done with the two commands/);
+    expect(report).toMatch(/Left out: .*CUE 1 \(cue_0\)/);
+  }, 20000);
+
+  it('learns an output key from its program change, once for every page, and keeps it apart from the tape key', async () => {
+    const ctx = await connected({
+      map: { tapeOn1: '5|0:p0' },
+      tape: ['Kick'],
+      machines: true,
+      setup: (engine) => {
+        engine.addBus('abc', 'Drums', { name: 'Drums' });
+        engine.setValue('/sessions/abc/tracks/Kick/outputs/main', 'assignments', []);
+        engine.addAssignment('/sessions/abc/tracks/Kick/outputs/main', 'master_abc', '/sessions/abc/buses/master_abc');
+      },
+    });
+    const goes = () => ctx.engine.value('/sessions/abc/tracks/Kick/outputs/main', 'assignments').map((row) => row.name);
+    const press = async (program, channels = [5, 12, 0]) => {
+      ctx.engine.receiveMidi('p5', channels.flatMap((channel) => [[0xb0 + channel, 0, 0], [0xb0 + channel, 32, 0], [0xc0 + channel, program, 0]]));
+      await quiet(ctx);
+    };
+    await selectInLuna(ctx, 'Kick');
+
+    // A key that still sends what SEND/PLUG-IN 1 sends cannot be an output key.
+    ctx.surface.learn(['outNext']);
+    await press(0);
+    expect(ctx.surface.view().learning.clash.owner).toContain('tape on/off');
+    expect(ctx.surface.view().tape.keys[0].value).toBe('On');          // and switched nothing
+    // A fader moved meanwhile is not the key either.
+    await uf8(ctx, [[40, 64]]);
+    expect(ctx.surface.view().learning.id).toBe('outNext');
+    // Its own program: learned from the first message, and the rest of the press does nothing.
+    await press(1);
+    expect(ctx.surface.view().learning).toBe(null);
+    expect(ctx.surface.view().mapped.outNext).toBe('P5 Ch 6 PC 1');
+    expect(goes()).toEqual(['Main Output']);
+    ctx.clock.ms += 5000;
+    await press(1, [9]);                                               // any page, any channel
+    expect(goes()).toEqual(['Drums']);
+    ctx.clock.ms += 5000;
+
+    // The other key cannot take the same program.
+    ctx.surface.learn(['outPrev']);
+    await press(1);
+    expect(ctx.surface.view().learning.clash.owner).toContain('Next output');
+    await press(2);
+    expect(ctx.surface.view().mapped.outPrev).toBe('P5 Ch 6 PC 2');
+    ctx.clock.ms += 5000;
+    await press(2);
+    expect(goes()).toEqual(['Main Output']);
+  }, 20000);
+
   it('falls back to the tape\'s power when LUNA will not take enabled, and reports what it tried', async () => {
     const slot = '/sessions/abc/tracks/Kick/effects/tape';
     let refuse = false;

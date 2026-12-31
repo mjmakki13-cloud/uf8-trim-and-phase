@@ -49,6 +49,7 @@ const AddOnLogic = (() => {
   const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
   const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
   const BANK_MS = 500;                // a bank select this long before a program change belongs to it
+  const OUT_TRIES = 30;               // output changes kept for the report
   const TAPE_PRESS_MS = 500;          // SEND/PLUG-IN 1 heard again this soon is the same press (see SLOTS)
   const WATCH_MS = 10000;             // how long "Watch LUNA" notes what LUNA changes
   // Changes LUNA makes all the time, which say nothing about a button being clicked.
@@ -121,6 +122,14 @@ const AddOnLogic = (() => {
       SLOTS.push({ id: `tapeOn${unit * PAGE_COUNT + page + 1}`, kind: 'tapeOn', unit, tape: TAPE_KEYS[0], label: `${unit ? 'Second UF8: ' : ''}SEND/PLUG-IN 1 on page ${page + 1} (tape on/off)` });
     }
   }
+  // The selected track's output, stepped through LUNA's Main and buses: two more SEND/PLUG-IN
+  // keys (2 and 3 are suggested), each given a program number of its own in SSL 360. Like
+  // SEND/PLUG-IN 1, a key is its port and program on any channel, so each is learned once
+  // and works from every page of either UF8.
+  SLOTS.push(
+    { id: 'outNext', kind: 'out', step: 1, label: 'Next output for the selected track (SEND/PLUG-IN 2)' },
+    { id: 'outPrev', kind: 'out', step: -1, label: 'Previous output for the selected track (SEND/PLUG-IN 3)' },
+  );
   // The UF1: on each of its five pages, V-Pots 1-2 and their pushes work one bus's summing
   // and V-Pots 3-4 and theirs another's. Each is learned as it is, so SSL 360 may tell the
   // pages apart by channel or by CC number.
@@ -349,6 +358,9 @@ const AddOnLogic = (() => {
       this.lunaSeen = [];            // what "Watch LUNA" saw change
       this.lunaWatch = null;         // the watch under way
       this.tapeTried = [];           // what each tape on/off did, for the report
+      this.outTried = [];            // what each output change did, for the report
+      this.outAt = {};               // when each output key was last heard
+      this.programAt = -Infinity;    // when a SEND/PLUG-IN key was last learned
       this.tapeSeen = [];            // what LUNA said changed on the selected channel, for the report
       this.tapeProbe = [];           // the selected channel's tape slot as LUNA gives it, for the report
       this.watched = '';             // the channel whose changes are being noted
@@ -715,6 +727,7 @@ const AddOnLogic = (() => {
     /** Load a track's or bus's strip controls and, when it has one, its tape slot's parameters. */
     async loadChannel(channel) {
       await channel.controls.load();
+      await this.loadOutput(channel).catch(() => {});   // where it is routed, for the output keys
       try {
         await channel.effects.load();
         await channel.effects.byId('tape')?.controls.load();
@@ -951,6 +964,7 @@ const AddOnLogic = (() => {
         seen.add(channel);
         this.stripOffs.push(channel.name.onChange(changed));
         this.stripOffs.push(channel.controls.onChange(() => void this.rebind()));
+        this.stripOffs.push(channel.main.assignments.onChange(changed));
         if (!slot) return;
         const reload = () => {
           if ((slot.pluginId.value ?? '') !== plugin) this.loaded.delete(channel);
@@ -1069,6 +1083,8 @@ const AddOnLogic = (() => {
         if (!theirs || run.has(other.id)) continue;
         const base = parseKey(theirs);
         if (base.port !== at.port || base.pc !== at.pc || base.number !== at.number) continue;
+        // A SEND/PLUG-IN key is its program on any channel (see SLOTS).
+        if (at.pc && [slot.kind, other.kind].some((kind) => kind === 'tapeOn' || kind === 'out')) return other;
         const ahead = at.channel - base.channel;         // how far `key` is above the other's
         let hit;
         if (slot.paged && other.paged) hit = Math.abs(ahead) < PAGES;
@@ -1095,6 +1111,7 @@ const AddOnLogic = (() => {
           if (this.now() - (run.at ?? -Infinity) < LEARN_HOLD_MS) return 'learn-repeat';
           delete this.settings.map[run.ids.shift()];
           run.at = this.now();
+          this.programAt = this.now();
           this.learned.set(key, this.now());
           if (!run.ids.length) this.learning = null;
           this.save();
@@ -1102,6 +1119,11 @@ const AddOnLogic = (() => {
           return 'learned';
         }
         run.at = this.now();
+      } else if (slot.kind === 'out') {
+        // A SEND/PLUG-IN key: its program change alone, and the rest of the same press (the
+        // same program on the other channels SSL 360 sends it on) is not a second key.
+        if (!parseKey(key).pc) return 'learn-skip';
+        if ([...run.taken].some((taken) => sameProgram(taken, key))) return 'learn-repeat';
       } else if (run.taken.has(key)) return 'learn-repeat';
       // A key that sends a program change has no position: it cannot be a knob or fader.
       if (parseKey(key).pc && ['trim', 'sat', 'sumHr', 'sumTrim'].includes(slot.kind)) return 'learn-skip';
@@ -1118,6 +1140,7 @@ const AddOnLogic = (() => {
       this.settings.map[id] = key;
       run.taken.add(key);
       this.learned.set(key, this.now());
+      if (parseKey(key).pc) this.programAt = this.now();
       if (!run.ids.length) {
         this.learning = null;
         for (const taken of run.taken) this.learned.set(taken, this.now());
@@ -1139,7 +1162,7 @@ const AddOnLogic = (() => {
       const at = parseKey(key);
       const fixed = SLOTS.find((s) => !s.paged && map[s.id] === key)
         // SEND/PLUG-IN 1 is its program on any channel (see SLOTS).
-        ?? (at.pc ? SLOTS.find((s) => s.kind === 'tapeOn' && map[s.id] && sameProgram(map[s.id], key)) : undefined);
+        ?? (at.pc ? SLOTS.find((s) => (s.kind === 'tapeOn' || s.kind === 'out') && map[s.id] && sameProgram(map[s.id], key)) : undefined);
       let paged;
       for (const slot of SLOTS) {
         if (!slot.paged || !map[slot.id]) continue;
@@ -1186,7 +1209,7 @@ const AddOnLogic = (() => {
       }
       const run = this.learning;
       if (run) {
-        if (SLOT[run.ids[0]].kind !== 'tapeOn') return false;
+        if (!['tapeOn', 'out'].includes(SLOT[run.ids[0]].kind)) return false;
       } else {
         const { fixed, paged } = this.resolve(key);
         if (fixed || paged) return false;
@@ -1248,6 +1271,18 @@ const AddOnLogic = (() => {
         await this.faderSelects(strip);
         if (!strip.delay.length) return 'no-control';
         return this.move(`delay${slot.strip + 1}`, 'delay', strip.delay, before, value, this.settings.delayRange);
+      }
+      // The rest of the press that was just learned, on another channel, is not a press.
+      if (pc && (slot.kind === 'tapeOn' || slot.kind === 'out') && heard - this.programAt < LEARN_HOLD_MS) {
+        this.programAt = heard;
+        return 'learn-repeat';
+      }
+      if (slot.kind === 'out') {
+        // As for SEND/PLUG-IN 1: one press arrives on several channels and is one step.
+        const again = heard - (this.outAt[slot.id] ?? -Infinity) < TAPE_PRESS_MS;
+        this.outAt[slot.id] = heard;
+        if (again) return 'same-press';
+        return this.stepOutputNow(slot.step);
       }
       if (slot.kind === 'tape' || slot.kind === 'tapeOn') {
         if (!this.pressed(value, pc)) return 'release';
@@ -1696,6 +1731,149 @@ const AddOnLogic = (() => {
     }
 
     /** One press of a tape key. 'tape' when it did something, else why not. */
+    // ---- the selected track's output -------------------------------------------------------
+
+    /** Read where `channel`'s main output goes: its rows, and the handle of each one below it. */
+    loadOutput(channel) {
+      return this.luna.store.load(channel.main.path, { levels: 3, commands: false, flatvalue: true });
+    }
+
+    /** Where `channel`'s main output goes now: the first destination's bus uid and name. */
+    outputOf(channel) {
+      const rows = channel?.main.assignments.value;
+      const row = Array.isArray(rows) ? rows[0] : undefined;
+      return row ? { uid: typeof row.value === 'string' ? row.value : '', name: String(row.name ?? '') } : undefined;
+    }
+
+    /**
+     * What `channel`'s output can be stepped through, in LUNA's order: the Main bus first, then
+     * every bus it could feed. Not the cue buses (LUNA routes those itself), not a folder that
+     * only holds tracks, and not the channel itself. Hardware outputs are not here: LUNA does
+     * not list them for an Add On.
+     */
+    outputChoices(channel) {
+      if (!this.session || !channel) return [];
+      const type = (bus) => String(bus.busType.value ?? '');
+      const buses = this.session.buses.items.filter((bus) => bus.id !== channel.id && !type(bus).startsWith('cue_') && bus.folderMode?.value !== 'container');
+      return [...buses.filter((bus) => type(bus) === 'master'), ...buses.filter((bus) => type(bus) !== 'master')];
+    }
+
+    /**
+     * Route the selected track (or bus) to the next of outputChoices, or with `step` -1 the
+     * one before; the list goes round. An output that is none of them (a hardware output, or
+     * none at all) steps to the first, or backwards to the last.
+     */
+    async stepOutputNow(step) {
+      const channel = this.deck.channel;
+      const fail = (text) => {
+        this.error = text;
+        this.notify();
+        return 'no-control';
+      };
+      if (!channel) {
+        this.notify();
+        return 'no-track';
+      }
+      const note = (text) => {
+        this.outTried.push(`${clockText()} ${nameOf(channel)}: ${text}`);
+        this.outTried.splice(0, Math.max(0, this.outTried.length - OUT_TRIES));
+      };
+      await this.loadOutput(channel).catch(() => {});
+      const choices = this.outputChoices(channel);
+      const from = this.outputOf(channel);
+      const at = choices.findIndex((bus) => bus.id === from?.uid);
+      if (!choices.length || (choices.length === 1 && at === 0)) {
+        note('no other output to step to');
+        this.notify();
+        return 'no-control';
+      }
+      const to = choices[at < 0 ? (step > 0 ? 0 : choices.length - 1) : (at + step + choices.length) % choices.length];
+      const went = () => this.outputOf(channel)?.uid === to.id;
+      const took = async () => {
+        for (let i = 0; i < 8 && !went(); i += 1) {
+          await this.loadOutput(channel).catch(() => {});
+          if (!went()) await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return went();
+      };
+      const main = channel.main;
+      const posts = `/sessions/${this.session.id}`;
+      const source = main.path.includes('/tracks/') ? { track_uid: channel.id } : { bus_src_uid: channel.id };
+      const assign = (bus) => this.luna.raw.post(`${posts}/new_output_assignment`, { session_uid: this.session.id, ...source, output_type: 'main', bus_uid: bus });
+      const label = `${from?.name || 'no output'} -> ${nameOf(to)}`;
+      // The SDK's way first: old destination out, new one in, as one step of LUNA's undo.
+      try {
+        await main.retarget(to.id, 'Change Output');      // it gives up by itself, and ends its batch, when LUNA does not follow
+        if (await took()) {
+          note(`${label}: done`);
+          if (this.error.startsWith('LUNA did not change')) this.error = '';
+          this.notify();
+          return 'output';
+        }
+        note(`${label}: LUNA answered, and the output still reads ${this.outputOf(channel)?.name || 'none'}`);
+      } catch (e) {
+        note(`${label}: ${e?.code ?? ''} ${e?.message ?? e}`);
+      }
+      // Then the two commands by themselves: two steps of undo, the same result.
+      try {
+        await this.loadOutput(channel).catch(() => {});
+        if (!went()) {
+          const old = main.destinations.value ?? [];
+          for (const d of old) await this.luna.raw.post(`${posts}/delete_output_assignment`, { session_uid: this.session.id, uid: d.uid });
+          try {
+            await assign(to.id);
+          } catch (e) {
+            // Never leave the track going nowhere: put it back where it was.
+            if (from?.uid) await assign(from.uid).catch(() => {});
+            throw e;
+          }
+        }
+        if (await took()) {
+          note(`${label}: done with the two commands`);
+          if (this.error.startsWith('LUNA did not change')) this.error = '';
+          this.notify();
+          return 'output';
+        }
+        note(`${label}: the two commands were answered, and the output still reads ${this.outputOf(channel)?.name || 'none'}`);
+      } catch (e) {
+        note(`${label}: the two commands: ${e?.code ?? ''} ${e?.message ?? e}`);
+      }
+      return fail('LUNA did not change this output. In UF8 setup, click Read under LUNA report, then Copy, and send it.');
+    }
+
+    /** The panel's output buttons: `step` 1 for the next output, -1 for the one before. */
+    stepOutput(step) {
+      return this.enqueue(() => this.stepOutputNow(step < 0 ? -1 : 1));
+    }
+
+    /** The selected channel's output for the panel: its name, and what the keys step through. */
+    outputView() {
+      const channel = this.deck.channel;
+      const choices = this.outputChoices(channel);
+      const now = this.outputOf(channel);
+      return {
+        hasTrack: Boolean(channel),
+        name: now ? (now.name || 'unnamed') : channel ? 'none' : '',
+        choices: choices.map(nameOf),
+        at: choices.findIndex((bus) => bus.id === now?.uid),
+      };
+    }
+
+    /** The selected channel's output and what it could be, for the report. */
+    outputReport() {
+      const channel = this.deck.channel;
+      const lines = ['', 'Output of the selected track:'];
+      if (!channel) return [...lines, '  no track selected'];
+      const short = (uid) => String(uid ?? '').slice(0, 8);
+      lines.push(`  ${nameOf(channel)}: ${JSON.stringify(channel.main.assignments.value ?? null)}`);
+      lines.push(`  handles: ${(channel.main.destinations.value ?? []).map((d) => `${short(d.uid)}>${short(d.busUid)}`).join(', ') || 'none'}`);
+      lines.push('  Steps through:', ...this.outputChoices(channel).map((bus) => `    ${nameOf(bus)} | ${bus.busType.value ?? ''} | ${bus.folderMode?.value ?? ''} | ${short(bus.id)}`));
+      const left = this.session.buses.items.filter((bus) => !this.outputChoices(channel).includes(bus));
+      lines.push(`  Left out: ${left.map((bus) => `${nameOf(bus)} (${bus.busType.value ?? ''})`).join(', ') || 'none'}`);
+      lines.push('  Output changes (newest last):', ...(this.outTried.length ? this.outTried.map((t) => `    ${t}`) : ['    none yet']));
+      return lines;
+    }
+
     async pressTape(key) {
       const deck = this.deck;
       if (!deck.channel) {
@@ -1822,7 +2000,7 @@ const AddOnLogic = (() => {
     /** tapeReport, then the same for track delay and for the summing buses. */
     report() {
       const describe = (c) => `  ${c.id} | ${c.name.value ?? ''} | ${c.display.value ?? ''} | ${c.discrete.value ? `steps: ${(c.displayValues.value ?? []).join(', ') || c.numSteps.value}` : 'continuous'}`;
-      const lines = [this.tapeReport(), '', 'Track delay (page 5 faders):'];
+      const lines = [this.tapeReport(), ...this.outputReport(), '', 'Track delay (page 5 faders):'];
       const shown = this.strips.slice(0, this.count).filter((s) => s.track);
       lines.push(...shown.map((s, i) => `  ${this.start + i + 1} ${nameOf(s.track)}: ${s.delay[0]?.id ?? 'not found'}`));
       const sample = this.strips[SELECTED].track ?? shown[0]?.track;
@@ -1863,7 +2041,7 @@ const AddOnLogic = (() => {
       let count = 0;
       for (const slot of SLOTS) {
         const learned = this.settings.map[slot.id];
-        if (!learned || slot.kind === 'tape' || slot.kind === 'tapeOn' || slot.kind === 'reset' || slot.sum !== undefined || this.gestures.has(slot.id)) continue;
+        if (!learned || slot.kind === 'tape' || slot.kind === 'tapeOn' || slot.kind === 'out' || slot.kind === 'reset' || slot.sum !== undefined || this.gestures.has(slot.id)) continue;
         if (slot.paged && this.page >= PAGES) continue;
         const base = parseKey(learned);
         if (base.pc) continue;
@@ -2038,6 +2216,7 @@ const AddOnLogic = (() => {
         strips: Array.from({ length: count }, (_, i) => this.stripView(i)),
         selected: this.stripView(SELECTED),
         tape: this.tapeView(),
+        output: this.outputView(),
         summing: {
           page: this.sumPage,
           rows: Array.from({ length: SUMS }, (_, i) => this.sumView(i)),
