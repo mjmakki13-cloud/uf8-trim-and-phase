@@ -30,6 +30,8 @@
     #statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     #notice { margin-top: 6px; color: var(--accent); font-size: 12px; }
+    #secondOff { margin-top: 6px; font-size: 12px; }
+    #secondOff button { margin-left: 6px; }
     #pages { display: flex; gap: 4px; margin: 14px 0 0; }
     #pages button { flex: 1; padding: 3px 0; font-size: 12px; white-space: nowrap; }
     #pages button:last-child { flex: 2.4; }
@@ -121,6 +123,7 @@
     <div id="status"><span class="dot"></span><span id="statusText">Connecting...</span></div>
 
     <div id="notice" hidden></div>
+    <div id="secondOff" hidden>The second UF8 is switched off: &ldquo;UF8 units&rdquo; in UF8 setup is on One. Its learned controls are kept. <button id="secondOn">Use two UF8s</button></div>
 
     <h2>Selected track</h2>
     <div id="selected"></div>
@@ -189,7 +192,7 @@
         <div class="buttons">
           <button data-learn="tape" data-from="1">Soft keys: tape 1&ndash;8</button>
         </div>
-        <div class="group">Tape on/off for the selected track, from any page: press SEND/PLUG-IN 1 on page 1, then on pages 2, 3, 4 and 5</div>
+        <div class="group">Tape on/off for the selected track, from any page: press SEND/PLUG-IN 1 once on page 1, then once on each of pages 2, 3, 4 and 5</div>
         <div class="buttons">
           <button data-learn="tapeOn" data-from="1">First UF8: SEND/PLUG-IN 1</button>
           <button class="second" data-learn="tapeOn" data-from="6">Second UF8: SEND/PLUG-IN 1</button>

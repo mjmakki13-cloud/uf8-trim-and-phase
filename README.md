@@ -119,8 +119,9 @@ In the panel, open **UF8 setup**.
 6. With a second UF8, repeat steps 4 and 5 in its own row.
 7. Go to page 5 on the UF8. Click **Soft keys: tape 1–8**, then press soft keys 1 to 8.
 8. Click **First UF8: SEND/PLUG-IN 1**, then press the UF8's **SEND/PLUG-IN 1** key on
-   page 1, then on pages 2, 3, 4 and 5. SSL 360° has the key send a different program
-   change on each page, so each page is learned. With a second UF8, its button is next to it.
+   page 1, then once on each of pages 2, 3, 4 and 5. SSL 360° can have the key send
+   something different on each page, so each page is learned. With a second UF8, its
+   button is next to it.
 9. On the UF1, for each of its five pages: go to the page, click that page's number in the
    three **UF1** rows, one row at a time, and move the controls the row names.
 10. Optional: click **Selected trim** and move the UF1's fader, then click **Selected phase**

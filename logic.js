@@ -48,6 +48,7 @@ const AddOnLogic = (() => {
   const SELECT_HOLD_MS = 1000;        // a track a fader just selected is not selected again within this
   const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
   const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
+  const BANK_MS = 500;                // a bank select this long before a program change belongs to it
   const FEEDBACK_MS = 40;
   const REBIND_MS = 150;
   // LUNA's strip controls (docs/EVIDENCE.md, facts 26 and 134). A mono track has the `_mono`
@@ -104,11 +105,13 @@ const AddOnLogic = (() => {
   );
   for (const key of TAPE_KEYS) SLOTS.push({ id: `tape${key.n}`, kind: 'tape', tape: key, label: `Tape key ${key.n} (${key.label})` });
   // Tape on/off for the selected track from any page: a UF8's SEND/PLUG-IN key 1. SSL 360
-  // has it send a program change, a different one on each of the five pages, so it is
-  // learned page by page (1-5 are the first UF8's pages, 6-10 the second's).
+  // has it send a program change, which can differ on each of the five pages (in program,
+  // bank or channel), so it is learned page by page (1-5 are the first UF8's pages, 6-10
+  // the second's). Each press sends three messages: bank select (CC 0, then CC 32) and
+  // the program change. Only the program change is the key; see bankSelect.
   for (let unit = 0; unit < 2; unit++) {
     for (let page = 0; page < PAGE_COUNT; page++) {
-      SLOTS.push({ id: `tapeOn${unit * PAGE_COUNT + page + 1}`, kind: 'tapeOn', tape: TAPE_KEYS[0], label: `${unit ? 'Second UF8: ' : ''}SEND/PLUG-IN 1 on page ${page + 1} (tape on/off)` });
+      SLOTS.push({ id: `tapeOn${unit * PAGE_COUNT + page + 1}`, kind: 'tapeOn', unit, tape: TAPE_KEYS[0], label: `${unit ? 'Second UF8: ' : ''}SEND/PLUG-IN 1 on page ${page + 1} (tape on/off)` });
     }
   }
   // The UF1: on each of its five pages, V-Pots 1-2 and their pushes work one bus's summing
@@ -135,6 +138,7 @@ const AddOnLogic = (() => {
   /**
    * A controller's name: `port` is from portOf, `channel` is 0-based as Luna.MidiInput reports
    * it, and `number` is the CC number, or the program number of a program change (`pc`).
+   * A program change sent with a bank select carries the bank too: bank * 128 + program.
    */
   const keyOf = (port, channel, number, pc = false) => `${port}|${channel}:${pc ? 'p' : ''}${number}`;
   const KEY = /^[^|]+\|\d+:p?\d+$/;
@@ -147,7 +151,8 @@ const AddOnLogic = (() => {
   const keyText = (key) => {
     if (!key) return '';
     const { port, channel, pc, number } = parseKey(key);
-    return `${/^\d+$/.test(port) ? `P${port}` : port} Ch ${channel + 1} ${pc ? 'PC' : 'CC'} ${number}`;
+    const bank = pc && number >= 128 ? ` bank ${Math.floor(number / 128)}` : '';
+    return `${/^\d+$/.test(port) ? `P${port}` : port} Ch ${channel + 1} ${pc ? 'PC' : 'CC'} ${pc ? number % 128 : number}${bank}`;
   };
   /** A control's 0..1 position as the 0..127 the UF8 would show for it. */
   const toCc = (normalized) => Math.max(0, Math.min(127, Math.round((normalized ?? 0) * 127)));
@@ -335,6 +340,7 @@ const AddOnLogic = (() => {
       this.sent = new Map();         // controller key -> { value, at } last sent to the UF8
       this.offsets = new Map();      // controller key -> steps added to what it sends, after a trim reset
       this.learned = new Map();      // controller key -> when it last spoke after being learned
+      this.banks = new Map();        // port|channel -> { msb, lsb, at }: the bank select just heard there
       this.waiting = new Map();      // slot id -> 'up' | 'down': which way to turn to pick up
       this.learning = null;          // { ids: slot ids still to learn, all: every id of the run, taken: keys learned, clash }
       this.activity = '';            // the last message heard, for the panel
@@ -358,7 +364,10 @@ const AddOnLogic = (() => {
       if (!saved || typeof saved !== 'object') return undefined;
       const map = {};
       for (const [id, key] of Object.entries(saved.map ?? {})) {
-        if (SLOT[id] && KEY.test(String(key))) map[id] = String(key);
+        if (!SLOT[id] || !KEY.test(String(key))) continue;
+        // SEND/PLUG-IN 1 is its program change; 0.5.8 could learn the bank select before it instead.
+        if (SLOT[id].kind === 'tapeOn' && !parseKey(String(key)).pc) continue;
+        map[id] = String(key);
       }
       return {
         map,
@@ -1049,8 +1058,20 @@ const AddOnLogic = (() => {
 
     learnKey(key) {
       const run = this.learning;
-      if (run.taken.has(key)) return 'learn-repeat';
       const slot = SLOT[run.ids[0]];
+      // SEND/PLUG-IN 1 is learned from its program change alone, whatever else is moved.
+      if (slot.kind === 'tapeOn' && !parseKey(key).pc) return 'learn-skip';
+      if (run.taken.has(key)) {
+        // The key pressed again on the next page, sending what an earlier page did: that
+        // page is covered already and needs no controller of its own.
+        if (slot.kind !== 'tapeOn' || this.now() - (this.learned.get(key) ?? 0) < LEARN_HOLD_MS) return 'learn-repeat';
+        delete this.settings.map[run.ids.shift()];
+        this.learned.set(key, this.now());
+        if (!run.ids.length) this.learning = null;
+        this.save();
+        this.notify();
+        return 'learned';
+      }
       // A key that sends a program change has no position: it cannot be a knob or fader.
       if (parseKey(key).pc && ['trim', 'sat', 'sumHr', 'sumTrim'].includes(slot.kind)) return 'learn-skip';
       const clash = this.clashWith(slot, key, run.all);
@@ -1112,10 +1133,49 @@ const AddOnLogic = (() => {
       return pc || this.settings.keys !== 'momentary' || value > 0;
     }
 
+    /**
+     * True when this controller change is a bank select, the two messages (CC 0, then CC 32)
+     * a key sends ahead of its program change: SSL 360 does for SEND/PLUG-IN. They are kept
+     * for the program change and are not controls themselves, or CC 32 would work whichever
+     * strip control has that number. CC 0 counts unless it was learned as a control (or
+     * while SEND/PLUG-IN is being learned), and CC 32 only straight after it.
+     */
+    bankSelect(at, key, number, value) {
+      if (number !== 0 && number !== 32) return false;
+      const now = this.now();
+      if (number === 32) {
+        const bank = this.banks.get(at);
+        if (!bank || now - bank.at >= BANK_MS) return false;
+        bank.lsb = value;
+        bank.at = now;
+        return true;
+      }
+      const run = this.learning;
+      if (run) {
+        if (SLOT[run.ids[0]].kind !== 'tapeOn') return false;
+      } else {
+        const { fixed, paged } = this.resolve(key);
+        if (fixed || paged) return false;
+      }
+      this.banks.set(at, { msb: value, lsb: 0, at: now });
+      return true;
+    }
+
     async handle(port, channel, number, value, pc) {
+      const at = `${port}|${channel}`;
+      if (pc) {
+        const bank = this.banks.get(at);
+        this.banks.delete(at);
+        if (bank && this.now() - bank.at < BANK_MS) number += (bank.msb * 128 + bank.lsb) * 128;
+      }
       const key = keyOf(port, channel, number, pc);
       const echo = this.sent.get(key);
       if (echo && echo.value === value && this.now() - echo.at < ECHO_MS) return 'echo';
+      if (!pc && this.bankSelect(at, key, number, value)) {
+        this.activity = `${keyText(key)} = ${value}`;
+        this.notify();
+        return 'bank';
+      }
       const before = this.heard.get(key);
       this.heard.set(key, value);
       this.assumed.set(key, value);
@@ -1732,6 +1792,8 @@ const AddOnLogic = (() => {
         canSend: this.listening.some((d) => this.outputDevice(portOf(d.name.value))),
         session: Boolean(this.session),
         units: this.settings.units,
+        // Set to one UF8 while a second one's controls are learned: the panel offers it back.
+        secondOff: this.settings.units === 1 && SLOTS.some((s) => this.settings.map[s.id] && (s.unit === 1 || (s.strip >= UNIT && s.strip < STRIPS))),
         page: { index: this.page, number: this.page + 1, tape, from, to, total: this.total, size: count, label },
         strips: Array.from({ length: count }, (_, i) => this.stripView(i)),
         selected: this.stripView(SELECTED),

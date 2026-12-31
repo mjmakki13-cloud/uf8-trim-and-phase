@@ -317,6 +317,7 @@ function paint() {
   for (const button of $('pages').children) button.classList.toggle('active', Number(button.dataset.page) === view.page.index);
   $('tapeBox').hidden = !view.page.tape;
   paintTape(view.tape);
+  $('secondOff').hidden = !view.secondOff;
   $('notice').hidden = !view.notice;
   $('notice').textContent = view.notice ?? '';
   paintSetup(view);
@@ -356,6 +357,7 @@ $('device').onchange = () => {
 for (const button of document.querySelectorAll('[data-learn]')) {
   button.onclick = () => surface.learn(learnIds(button));
 }
+$('secondOn').onclick = () => void surface.configure({ units: 2 });
 for (const button of $('units').children) button.onclick = () => void surface.configure({ units: Number(button.dataset.value) });
 $('learnCancel').onclick = () => surface.cancelLearn();
 for (const button of $('delayRange').children) button.onclick = () => void surface.configure({ delayRange: Number(button.dataset.value) });

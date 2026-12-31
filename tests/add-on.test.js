@@ -892,6 +892,73 @@ describe('UF8 Trim and Phase', () => {
     expect(power('Kick')).toBe('in');
   });
 
+  it('takes SEND/PLUG-IN 1 as its program change when SSL 360 sends a bank select ahead of it, as on a real UF8', async () => {
+    // The layout of a real pair of UF8s, and what 0.5.8 learned from three messages a press:
+    // the bank select (CC 0, CC 32) in place of the key, and only two of the five pages.
+    const rig = { tapeOn1: '5|5:0', tapeOn2: '5|5:32', tapeOn3: '5|5:p0', tapeOn4: '5|12:0', tapeOn5: '5|12:p0' };
+    for (let i = 0; i < 8; i++) {
+      Object.assign(rig, {
+        [`sat${i + 1}`]: `5|0:${1 + i}`, [`trim${i + 1}`]: `5|0:${9 + i}`, [`reset${i + 1}`]: `5|0:${17 + i}`, [`phase${i + 1}`]: `5|0:${25 + i}`,
+        [`sat${i + 9}`]: `5|8:${9 + i}`, [`trim${i + 9}`]: `5|8:${17 + i}`, [`reset${i + 9}`]: `5|8:${25 + i}`, [`phase${i + 9}`]: `5|8:${33 + i}`,
+      });
+    }
+    const ctx = await connected({ map: {}, tape: ['Kick', 'Snare'], machines: true });
+    expect(ctx.surface.importSettings(JSON.stringify({ map: rig, units: 1 }))).toBe(true);
+    await quiet(ctx);
+    expect(ctx.surface.settings.map).toMatchObject({ tapeOn3: '5|5:p0', tapeOn5: '5|12:p0', reset16: '5|8:32' });
+    for (const id of ['tapeOn1', 'tapeOn2', 'tapeOn4']) expect(ctx.surface.settings.map[id]).toBeUndefined();
+
+    // Set to one UF8 with a second one's controls learned: the panel says so, and offers it back.
+    expect(ctx.surface.view().secondOff).toBe(true);
+    await ctx.surface.configure({ units: 2 });
+    expect(ctx.surface.view().secondOff).toBe(false);
+
+    // One press: bank select MSB, bank select LSB, program change, all on the key's channel.
+    const press = async (channel, bank = 0) => {
+      ctx.engine.receiveMidi('p5', [[0xb0 + channel, 0, 0], [0xb0 + channel, 32, bank], [0xc0 + channel, 0, 0]]);
+      await quiet(ctx);
+      ctx.clock.ms += 1000;
+    };
+    const power = (id) => ctx.engine.value(tapeParam(id, 'bypass'), 'string_value');
+    const left = () => ctx.surface.view().learning?.left;
+
+    ctx.surface.learn(['tapeOn1', 'tapeOn2', 'tapeOn3', 'tapeOn4', 'tapeOn5']);
+    await press(5);                                   // page 1
+    expect(left()).toBe(4);
+    await press(5);                                   // page 2 sends what page 1 did: covered
+    expect(left()).toBe(3);
+    await uf8(ctx, [[1, 64]]);                        // a fader knocked meanwhile is not the key
+    expect(left()).toBe(3);
+    await press(5, 1);                                // page 3: the same program in another bank
+    await press(12);                                  // page 4: another channel
+    await press(12, 2);                               // page 5
+    expect(ctx.surface.view().learning).toBe(null);
+    expect(ctx.surface.view().mapped).toMatchObject({
+      tapeOn1: 'P5 Ch 6 PC 0', tapeOn2: '', tapeOn3: 'P5 Ch 6 PC 0 bank 1', tapeOn4: 'P5 Ch 13 PC 0', tapeOn5: 'P5 Ch 13 PC 0 bank 2',
+    });
+    ctx.clock.ms += 5000;
+
+    // One press is one switch, on every page. Its CC 32 on channel 13 is also the last V-Pot
+    // push of the second UF8's page 5: it must not act as that, nor turn the page.
+    await selectInLuna(ctx, 'Kick');
+    for (const [channel, bank, state] of [[5, 0, 'bypassed'], [5, 1, 'in'], [12, 0, 'bypassed'], [12, 2, 'in']]) {
+      const before = writes(ctx).length;
+      await press(channel, bank);
+      expect(power('Kick')).toBe(state);
+      expect(writes(ctx).length).toBe(before + 1);
+      expect(ctx.surface.view().page.number).toBe(1);
+    }
+    expect(power('Snare')).toBe('in');
+
+    // A bank that was not learned is another key; soft key 8, CC 32 by itself, is still phase.
+    const after = writes(ctx).length;
+    await press(5, 7);
+    expect(writes(ctx).length).toBe(after);
+    const phase = shown(ctx, phasePath('BGV'));
+    await uf8(ctx, [[32, 127]]);
+    expect(shown(ctx, phasePath('BGV'))).not.toBe(phase);
+  });
+
   it('learns the tape keys on page 5, where the soft keys are also the phase keys of page 1', async () => {
     const ctx = await connected({ tape: ['Kick'], machines: true });
     await selectInLuna(ctx, 'Kick');
