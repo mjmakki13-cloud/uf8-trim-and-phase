@@ -55,7 +55,7 @@ The panel in LUNA shows the same strips, values and page as the hardware.
    green dot with your session's name means it is connected.
 
 To update, install the newer file the same way. What the Add On has learned comes back by
-itself when you open your session.
+itself.
 
 ## Set up, once
 
@@ -123,8 +123,10 @@ In the panel, open **UF8 setup**.
    and press the key you chose.
 
 Pages 2 to 4, and page 5's faders, need no teaching: the Add On works them out from page 1.
-What it has learned is kept on your computer and in the session. **Back up learned
-controls** gives you a copy as text.
+You do this once. What it has learned is kept on your computer, so every session, new ones
+included, and every later version of the Add On finds it. A copy also goes into each session
+you use it in, which carries it to another computer. **Back up learned controls** gives you
+a copy as text.
 
 ### Step 3: names and colours on the hardware (optional)
 

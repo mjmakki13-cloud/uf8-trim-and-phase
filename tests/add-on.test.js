@@ -132,7 +132,7 @@ async function uf1(ctx, messages) {
   await quiet(ctx);
 }
 
-async function connected({ map = MAP, settings = {}, idleMs = 60_000, stereo = [], bare = [], names = NAMES, tape = [], machines = false, setup, stored } = {}) {
+async function connected({ map = MAP, settings = {}, idleMs = 60_000, stereo = [], bare = [], names = NAMES, tape = [], machines = false, setup, stored, computer } = {}) {
   const engine = new Luna.MockEngine();
   engine.addSession('abc', { name: 'Demo', tracks: names });
   for (const id of names) {
@@ -150,7 +150,7 @@ async function connected({ map = MAP, settings = {}, idleMs = 60_000, stereo = [
   const session = await luna.session();
   const clock = { ms: 10_000 };
   const storage = stored ?? memoryStorage();
-  const surface = new logic.Surface({ storage, idleMs, now: () => clock.ms });
+  const surface = new logic.Surface({ storage, computer, idleMs, now: () => clock.ms });
   // The tests are one UF8 (eight strips to a page) unless they say otherwise.
   if (!stored) Object.assign(surface.settings, { map: { ...map }, units: 1 }, settings);
   await surface.attach(luna);
@@ -206,7 +206,7 @@ const inverted = (ctx, id, side = 'mono') => ctx.engine.value(phasePath(id, side
 const saturation = (ctx, id) => ctx.engine.value(tapeParam(id, 'sat_amt'), 'normalized_value');
 const shown = (ctx, path) => ctx.engine.value(path, 'string_value');
 // What was written to LUNA's mixer: not the touches, and not the Add On's own backup of its settings.
-const writes = (ctx) => ctx.engine.requests.filter((r) => r.verb !== 'get' && !r.path.endsWith('/set_touch') && !r.path.includes('/storage'));
+const writes = (ctx) => ctx.engine.requests.filter((r) => r.verb !== 'get' && !r.path.endsWith('/set_touch') && !r.path.includes('/storage') && !r.path.startsWith('/preferences'));
 
 describe('pickup and naming rules', () => {
   it('lets a control take over only once it reaches the trim', () => {
@@ -914,6 +914,86 @@ describe('UF8 Trim and Phase', () => {
     expect(again.settings.map).toEqual({});
     fresh.dispose();
     again.dispose();
+  });
+
+  it('keeps the learned controls on the computer: a new session and an update both find them', async () => {
+    // What LUNA keeps on this computer, outside the Add On and outside any session.
+    const computer = { value: undefined, sets: 0, async get() { return this.value; }, async set(value) { this.value = value; this.sets++; } };
+    const ctx = await connected({ map: {}, settings: { units: 2 }, computer });
+    expect(computer.sets).toBe(0);                                // nothing learned, nothing written
+    ctx.surface.learn(['trim1']);
+    await uf8(ctx, [[CC.trim, 64]]);
+    await ctx.surface.settle();
+    await quiet(ctx);
+    expect(JSON.parse(computer.value)).toMatchObject({ map: { trim1: `5|0:${CC.trim}` }, units: 2 });
+    ctx.surface.dispose();
+
+    // An update (empty web storage), and a session the Add On has never been open in.
+    const next = await connected({ stored: memoryStorage(), computer, settings: {} });
+    expect(next.engine.children('/sessions/abc/storage')).toEqual([logic.ID]);   // and this session now carries them too
+    expect(next.surface.settings).toMatchObject({ map: { trim1: `5|0:${CC.trim}` }, units: 2 });
+    expect(next.surface.view().notice).toBe('Learned controls were restored from this computer.');
+    expect(new logic.Surface({ storage: next.storage }).settings.map).toEqual({ trim1: `5|0:${CC.trim}` });
+    next.surface.configure({ mode: 'jump' });
+    await uf8(next, [[CC.trim, 30]]);
+    await released(next);
+    expect(normalized(next, 'Kick')).toBeCloseTo(30 / 127, 6);    // the control works without learning it again
+
+    // An install that has learned something keeps its own, and the computer's copy follows it.
+    const sets = computer.sets;
+    const mine = memoryStorage();
+    mine.setItem(`${logic.ID}.settings`, JSON.stringify({ map: { trim1: '5|0:99' } }));
+    const own = await connected({ stored: mine, computer });
+    await own.surface.settle();
+    await quiet(own);
+    expect(own.surface.settings.map).toEqual({ trim1: '5|0:99' });
+    expect(JSON.parse(computer.value).map).toEqual({ trim1: '5|0:99' });
+    expect(computer.sets).toBe(sets + 1);                         // written once, not again while unchanged
+
+    // Clearing every control clears the computer's copy, so it does not come back.
+    own.surface.forget();
+    await own.surface.settle();
+    await quiet(own);
+    expect(computer.value).toBe(null);
+    const again = await connected({ stored: memoryStorage(), computer });
+    expect(again.surface.settings.map).toEqual({});
+    expect(again.surface.view().notice).toBe('');
+
+    // A store that fails or never answers changes nothing and stalls nothing.
+    const broken = { get: () => Promise.reject(new Error('no such command')), set: () => new Promise(() => {}) };
+    const safe = await connected({ computer: broken });
+    await uf8(safe, [[CC.trim, UNITY_CC]]);
+    await released(safe);
+    expect(safe.surface.settings.map).toEqual(MAP);
+    for (const c of [next, own, again, safe]) c.surface.dispose();
+  });
+
+  it('reads and writes LUNA\'s preferences for this computer, initialising the value first each time', async () => {
+    const calls = [];
+    const held = {};
+    const luna = { raw: {
+      post: async (path, data) => { calls.push(['post', path, data]); held[data.preference] ??= null; return null; },
+      get: async (path, options) => { calls.push(['get', path, options]); return { properties: Object.fromEntries(Object.entries(held).map(([k, value]) => [k, { value }])) }; },
+      set: async (path, value) => { calls.push(['set', path, value]); held[path.split('/').pop()] = value; },
+    } };
+    const store = logic.lunaStore(luna);
+    const init = ['post', '/preferences/init_preference', { context: logic.ID, preference: 'settings' }];
+    expect(await store.get()).toBe(undefined);                    // never set: LUNA holds null
+    await store.set('{"map":{}}');
+    expect(await store.get()).toBe('{"map":{}}');
+    expect(calls).toEqual([
+      init, ['get', `/preferences/${logic.ID}`, { properties: true }],
+      init, ['set', `/preferences/${logic.ID}/settings`, '{"map":{}}'],
+      init, ['get', `/preferences/${logic.ID}`, { properties: true }],
+    ]);
+    await store.set(undefined);
+    expect(held.settings).toBe(null);
+
+    // A LUNA that answers the properties flat, and one without the command.
+    luna.raw.get = async () => ({ properties: { settings: '{"map":{}}' } });
+    expect(await store.get()).toBe('{"map":{}}');
+    luna.raw.post = () => Promise.reject(new Error('uasrv.invalid_object'));
+    await expect(store.get()).rejects.toThrow('invalid_object');
   });
 
   it('selects a strip\'s track in LUNA when its fader moves, and only then', async () => {

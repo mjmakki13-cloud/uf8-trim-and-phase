@@ -247,6 +247,46 @@ const AddOnLogic = (() => {
     return (previous - target) * (value - target) < 0;           // it just passed LUNA's value
   }
 
+  /**
+   * LUNA's own preferences on this computer (`/preferences/<ID>`, one value, `settings`).
+   * LUNA keeps them outside the Add On's folder and outside any session, so they are still
+   * there after an update of the Add On and in a session it has never been open in. LUNA
+   * reads a context from disk only once a preference in it is initialised, and can drop a
+   * write to one that never was, so every read and write initialises it first (an existing
+   * value is kept). The settings go in as JSON text. A LUNA without the command rejects.
+   */
+  const lunaStore = (luna) => {
+    const raw = luna.raw;
+    const init = () => raw.post('/preferences/init_preference', { context: ID, preference: 'settings' });
+    return {
+      async get() {
+        await init();
+        const node = await raw.get(`/preferences/${ID}`, { properties: true });
+        const value = node?.properties?.settings;
+        return (value && typeof value === 'object' && 'value' in value ? value.value : value) ?? undefined;
+      },
+      async set(value) {
+        await init();
+        await raw.set(`/preferences/${ID}/settings`, value ?? null);
+      },
+    };
+  };
+  /** `promise`, or a rejection if it has not settled in `ms`: LUNA not answering must not stall the Add On. */
+  const within = (ms, promise) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  });
+  /** Settings as they come back from a store: JSON text, or the object itself. */
+  const readSaved = (value) => {
+    if (typeof value !== 'string') return value;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  };
+  const FROM_COMPUTER = 'Learned controls were restored from this computer.';
+
   const emptyStrip = () => ({ track: undefined, trim: [], phase: [], sat: [], delay: [], slot: undefined });
   const emptySum = () => ({ channel: undefined, slot: undefined, plugin: '', params: [], hr: undefined, trim: undefined, imp: undefined });
   const emptyDeck = () => ({ channel: undefined, slot: undefined, kind: '', roles: {}, slotParams: [], machine: null });
@@ -254,11 +294,14 @@ const AddOnLogic = (() => {
   class Surface {
     /**
      * @param options.storage  `{ getItem, setItem }` (localStorage) for the settings; optional
+     * @param options.computer `{ get(), set(value) }`, async, for the copy of the settings that
+     *                         outlives updates and sessions; LUNA's preferences when left out
      * @param options.idleMs   quiet time after which a knob or fader move counts as finished
      * @param options.now      clock in ms, for tests
      */
     constructor(options = {}) {
       this.storage = options.storage;
+      this.computer = options.computer;
       this.idleMs = options.idleMs ?? 400;
       this.now = options.now ?? (() => Date.now());
       this.settings = Surface.clean({});
@@ -386,11 +429,13 @@ const AddOnLogic = (() => {
     }
 
     // Installing a new version of the Add On starts it with empty web storage, which would
-    // mean learning every control again. So the settings are also kept in the LUNA session
-    // (session.storage), and taken back from it when this install has learned nothing.
+    // mean learning every control again. So the settings are kept in two more places, and
+    // taken back when this install has learned nothing: LUNA's preferences on this computer
+    // (see lunaStore), which a new session and an update both leave alone, and the LUNA
+    // session (session.storage), which carries them to another computer.
 
     backupSoon() {
-      if (!this.session || this.backupTimer !== null) return;
+      if ((!this.session && !this.computer) || this.backupTimer !== null) return;
       this.backupTimer = setTimeout(() => {
         this.backupTimer = null;
         this.enqueue(() => this.backupNow()).catch(() => {});
@@ -404,21 +449,59 @@ const AddOnLogic = (() => {
     }
 
     async backupNow() {
+      // Nothing learned: a fresh install must not wipe a copy; "clear all" removes them.
+      const learned = Object.keys(this.settings.map).length > 0;
+      const cleared = this.cleared;
+      this.cleared = false;
+      await this.backupToComputer(learned, cleared);
+      await this.backupToSession(learned, cleared);
+    }
+
+    async backupToComputer(learned, cleared) {
+      if (!this.computer || (!learned && !cleared)) return;
+      const text = learned ? JSON.stringify(this.settings) : null;
+      if (text === this.onComputer) return;
+      try {
+        await within(3000, this.computer.set(text));
+        this.onComputer = text;
+      } catch {
+        // A LUNA without these preferences: the session and web storage still hold them.
+      }
+    }
+
+    async backupToSession(learned, cleared) {
       if (!this.session) return;
       try {
         const store = await this.sessionStore();
         const kept = store.value('backup', 'settings').value;
-        if (!Object.keys(this.settings.map).length) {
-          // Nothing learned: a fresh install must not wipe the copy; "clear all" removes it.
-          if (kept !== undefined && this.cleared) await store.remove('backup');
-          this.cleared = false;
+        if (!learned) {
+          if (kept !== undefined && cleared) await store.remove('backup');
           return;
         }
         if (JSON.stringify(kept) === JSON.stringify(this.settings)) return;
         if (kept === undefined) await store.add('backup', 'settings', this.settings);
         else await store.set('backup', 'settings', this.settings);
       } catch {
-        // A LUNA without session storage: the settings live in web storage only.
+        // A LUNA without session storage: the settings live elsewhere only.
+      }
+    }
+
+    /** With nothing learned in this install, take the settings LUNA keeps on this computer. */
+    async restoreFromComputer() {
+      if (!this.computer || Object.keys(this.settings.map).length) return;
+      try {
+        const saved = Surface.clean(readSaved(await within(3000, this.computer.get())));
+        if (!saved || !Object.keys(saved.map).length) return;
+        this.settings = saved;
+        this.onComputer = JSON.stringify(saved);
+        this.notice = FROM_COMPUTER;
+        try {
+          this.storage?.setItem(`${ID}.settings`, JSON.stringify(this.settings));
+        } catch {
+          // Kept for this run only.
+        }
+      } catch {
+        // Nothing to restore.
       }
     }
 
@@ -472,6 +555,9 @@ const AddOnLogic = (() => {
       this.midiIn = new Luna.MidiInput(luna);
       this.midiOut = new Luna.SendMidi(luna);
       await luna.midiDevices.watch().ready;
+      this.computer ??= lunaStore(luna);
+      await this.restoreFromComputer();
+      this.backupSoon();
       // Also fires once a new device's name and ports arrive, just after the device itself.
       this.devicesOff = luna.midiDevices.onChange(() => this.listen());
       this.listen();
@@ -551,7 +637,9 @@ const AddOnLogic = (() => {
       for (const off of this.sessionOffs.splice(0)) off();
       this.session = session;
       this.machines.clear();
-      this.notice = '';
+      // What was just restored from this computer stays on show in the first session.
+      if (this.notice !== FROM_COMPUTER || this.sessionSeen) this.notice = '';
+      if (session) this.sessionSeen = true;
       if (session) {
         const rebind = () => void this.rebind();
         this.sessionOffs.push(
@@ -1667,7 +1755,7 @@ const AddOnLogic = (() => {
   }
 
   return {
-    ID, UNIT, STRIPS, SELECTED, PAGES, TAPE_PAGE, PAGE_COUNT, UF1_PAGES, SUMS, SUM_ORDER, SUM_ACTIONS, DELAY_RANGES, SLOTS, TAPE_KEYS, LAYER_PORTS,
+    ID, lunaStore, UNIT, STRIPS, SELECTED, PAGES, TAPE_PAGE, PAGE_COUNT, UF1_PAGES, SUMS, SUM_ORDER, SUM_ACTIONS, DELAY_RANGES, SLOTS, TAPE_KEYS, LAYER_PORTS,
     SSL_COLOURS, sslColour, portOf, keyOf, keyText, toCc, selectedTrack, selectedChannel, findRole, stepControl, takesOver, Surface,
   };
 })();
