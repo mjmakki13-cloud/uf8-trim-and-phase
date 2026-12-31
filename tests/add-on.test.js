@@ -930,18 +930,27 @@ describe('UF8 Trim and Phase', () => {
     await uf8(ctx, [[1, 64]]);                        // a fader knocked meanwhile is not the key
     expect(left()).toBe(3);
     await press(5, 1);                                // page 3: the same program in another bank
-    await press(12);                                  // page 4: another channel
+    await press(12);                                  // page 4: page 1's program on another channel, covered
+    expect(left()).toBe(1);
     await press(12, 2);                               // page 5
     expect(ctx.surface.view().learning).toBe(null);
     expect(ctx.surface.view().mapped).toMatchObject({
-      tapeOn1: 'P5 Ch 6 PC 0', tapeOn2: '', tapeOn3: 'P5 Ch 6 PC 0 bank 1', tapeOn4: 'P5 Ch 13 PC 0', tapeOn5: 'P5 Ch 13 PC 0 bank 2',
+      tapeOn1: 'P5 Ch 6 PC 0', tapeOn2: '', tapeOn3: 'P5 Ch 6 PC 0 bank 1', tapeOn4: '', tapeOn5: 'P5 Ch 13 PC 0 bank 2',
     });
+    ctx.clock.ms += 5000;
+
+    // The second UF8 is on the same port and sends the same: each of its pages is covered.
+    ctx.surface.learn(['tapeOn6', 'tapeOn7', 'tapeOn8', 'tapeOn9', 'tapeOn10']);
+    for (const [channel, bank] of [[6, 0], [13, 0], [0, 1], [6, 2], [12, 2]]) await press(channel, bank);
+    expect(ctx.surface.view().learning).toBe(null);
+    expect(ctx.surface.view().mapped).toMatchObject({ tapeOn6: '', tapeOn10: '' });
     ctx.clock.ms += 5000;
 
     // One press is one switch, on every page. Its CC 32 on channel 13 is also the last V-Pot
     // push of the second UF8's page 5: it must not act as that, nor turn the page.
     await selectInLuna(ctx, 'Kick');
-    for (const [channel, bank, state] of [[5, 0, 'bypassed'], [5, 1, 'in'], [12, 0, 'bypassed'], [12, 2, 'in']]) {
+    // The channel the key arrives on varies on a real UF8 (1, 6, 7, 13 and 14 were heard): any will do.
+    for (const [channel, bank, state] of [[5, 0, 'bypassed'], [5, 1, 'in'], [12, 0, 'bypassed'], [12, 2, 'in'], [13, 0, 'bypassed'], [0, 0, 'in']]) {
       const before = writes(ctx).length;
       await press(channel, bank);
       expect(power('Kick')).toBe(state);
@@ -957,6 +966,49 @@ describe('UF8 Trim and Phase', () => {
     const phase = shown(ctx, phasePath('BGV'));
     await uf8(ctx, [[32, 127]]);
     expect(shown(ctx, phasePath('BGV'))).not.toBe(phase);
+  });
+
+  it('switches a tape that has no IN/OUT, as a track\'s is on a real LUNA, with the slot\'s power', async () => {
+    const slot = '/sessions/abc/tracks/Kick/effects/tape';
+    const posts = [];
+    const ctx = await connected({
+      map: { tapeOn1: '5|0:p0' },
+      tape: ['Kick', 'Snare'],
+      machines: true,
+      setup: (engine) => {
+        // No bypass control: LUNA ignores IN/OUT for such a plugin and has only its power switch.
+        engine.setValue(slot, 'bypass_control', null);
+        engine.setValue(slot, 'plugin_power', true);
+        // The mock of SDK 3.1.2 has no set_inserts_power; this is what LUNA does with it.
+        engine.nodes.get(`${CONTEXT}/commands`).commands.set('set_inserts_power', (data, e) => {
+          posts.push(data);
+          for (const insert of data.inserts) e.setValue(`/sessions/abc/tracks/${data.channel_uid}/effects/${insert}`, 'plugin_power', data.value !== false);
+          return null;
+        });
+      },
+    });
+    const key1 = () => ctx.surface.view().tape.keys[0];
+    const press = async () => {
+      ctx.engine.receiveMidi('p5', [[0xc0, 0, 0]]);
+      await quiet(ctx);
+    };
+    await selectInLuna(ctx, 'Kick');
+    expect(key1()).toMatchObject({ found: true, value: 'On' });
+    await press();
+    expect(posts).toEqual([{ session_uid: 'abc', channel_uid: 'Kick', inserts: ['tape'], value: false }]);
+    expect(ctx.engine.value(slot, 'plugin_power')).toBe(false);
+    expect(key1()).toMatchObject({ found: true, value: 'Off' });
+    await ctx.surface.tapeKey(1);                      // the panel's row does the same
+    await quiet(ctx);
+    expect(ctx.engine.value(slot, 'plugin_power')).toBe(true);
+    expect(key1().value).toBe('On');
+    expect(ctx.surface.report()).toContain('switched by=power');
+
+    // A tape with IN/OUT keeps using it, and leaves its power alone.
+    await selectInLuna(ctx, 'Snare');
+    await press();
+    expect(ctx.engine.value(tapeParam('Snare', 'bypass'), 'string_value')).toBe('bypassed');
+    expect(posts.length).toBe(2);
   });
 
   it('learns the tape keys on page 5, where the soft keys are also the phase keys of page 1', async () => {

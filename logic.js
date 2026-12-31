@@ -108,7 +108,10 @@ const AddOnLogic = (() => {
   // has it send a program change, which can differ on each of the five pages (in program,
   // bank or channel), so it is learned page by page (1-5 are the first UF8's pages, 6-10
   // the second's). Each press sends three messages: bank select (CC 0, then CC 32) and
-  // the program change. Only the program change is the key; see bankSelect.
+  // the program change. Only the program change is the key; see bankSelect. On a real pair
+  // of UF8s the same key was heard on channels 1, 6, 7, 13 and 14, always as the same
+  // program, and nothing in SSL 360's documentation says how the channel is chosen. So the
+  // key is its port and program (with bank) on any channel: see sameProgram.
   for (let unit = 0; unit < 2; unit++) {
     for (let page = 0; page < PAGE_COUNT; page++) {
       SLOTS.push({ id: `tapeOn${unit * PAGE_COUNT + page + 1}`, kind: 'tapeOn', unit, tape: TAPE_KEYS[0], label: `${unit ? 'Second UF8: ' : ''}SEND/PLUG-IN 1 on page ${page + 1} (tape on/off)` });
@@ -147,6 +150,11 @@ const AddOnLogic = (() => {
     const [channel, number] = key.slice(at + 1).split(':');
     const pc = number.startsWith('p');
     return { port: key.slice(0, at), channel: Number(channel), pc, number: Number(pc ? number.slice(1) : number) };
+  };
+  /** True when two keys are the same program change on the same port, whatever the channel. */
+  const sameProgram = (a, b) => {
+    const [x, y] = [parseKey(a), parseKey(b)];
+    return x.pc && y.pc && x.port === y.port && x.number === y.number;
   };
   const keyText = (key) => {
     if (!key) return '';
@@ -934,6 +942,7 @@ const AddOnLogic = (() => {
           this.rebindSoon();
         };
         this.stripOffs.push(slot.pluginId.onChange(reload), slot.controls.onChange(reload), slot.in.onChange(changed));
+        this.stripOffs.push(slot.pluginPower.onChange(changed), slot.bypassControl.onChange(changed));
       };
       for (const strip of strips) {
         follow(strip.track, strip.slot, strip.plugin);
@@ -1061,17 +1070,24 @@ const AddOnLogic = (() => {
       const slot = SLOT[run.ids[0]];
       // SEND/PLUG-IN 1 is learned from its program change alone, whatever else is moved.
       if (slot.kind === 'tapeOn' && !parseKey(key).pc) return 'learn-skip';
-      if (run.taken.has(key)) {
-        // The key pressed again on the next page, sending what an earlier page did: that
-        // page is covered already and needs no controller of its own.
-        if (slot.kind !== 'tapeOn' || this.now() - (this.learned.get(key) ?? 0) < LEARN_HOLD_MS) return 'learn-repeat';
-        delete this.settings.map[run.ids.shift()];
-        this.learned.set(key, this.now());
-        if (!run.ids.length) this.learning = null;
-        this.save();
-        this.notify();
-        return 'learned';
-      }
+      if (slot.kind === 'tapeOn') {
+        // The key on the next page sending what a page already learned does, on whichever
+        // channel (either UF8's: they share the port): that page is covered and needs no
+        // controller of its own. A second message straight after the first is the same press.
+        const known = [...run.taken].some((taken) => sameProgram(taken, key))
+          || SLOTS.some((s) => s.kind === 'tapeOn' && !run.all.has(s.id) && this.settings.map[s.id] && sameProgram(this.settings.map[s.id], key));
+        if (known) {
+          if (this.now() - (run.at ?? -Infinity) < LEARN_HOLD_MS) return 'learn-repeat';
+          delete this.settings.map[run.ids.shift()];
+          run.at = this.now();
+          this.learned.set(key, this.now());
+          if (!run.ids.length) this.learning = null;
+          this.save();
+          this.notify();
+          return 'learned';
+        }
+        run.at = this.now();
+      } else if (run.taken.has(key)) return 'learn-repeat';
       // A key that sends a program change has no position: it cannot be a knob or fader.
       if (parseKey(key).pc && ['trim', 'sat', 'sumHr', 'sumTrim'].includes(slot.kind)) return 'learn-skip';
       const clash = this.clashWith(slot, key, run.all);
@@ -1105,8 +1121,10 @@ const AddOnLogic = (() => {
      */
     resolve(key) {
       const map = this.settings.map;
-      const fixed = SLOTS.find((s) => !s.paged && map[s.id] === key);
       const at = parseKey(key);
+      const fixed = SLOTS.find((s) => !s.paged && map[s.id] === key)
+        // SEND/PLUG-IN 1 is its program on any channel (see SLOTS).
+        ?? (at.pc ? SLOTS.find((s) => s.kind === 'tapeOn' && map[s.id] && sameProgram(map[s.id], key)) : undefined);
       let paged;
       for (const slot of SLOTS) {
         if (!slot.paged || !map[slot.id]) continue;
@@ -1460,6 +1478,35 @@ const AddOnLogic = (() => {
     // ---- tape keys ------------------------------------------------------------------------
 
     /** The parameter tape key `key` works, on the selected channel's machine. */
+    /**
+     * How a tape slot is switched off and on: 'in' through its IN/OUT control, or 'power'
+     * where the plugin has none. LUNA then ignores IN/OUT and offers only the slot's power
+     * switch, which is how the tape on a track turns out to be (the ATR-102 has IN/OUT).
+     * Undefined for an empty slot and until LUNA has said which it is.
+     */
+    tapeSwitch(slot) {
+      if (!slot || slot.isEmpty) return undefined;
+      if (slot.in.value !== undefined) return 'in';
+      if (slot.bypassControl.value) return undefined;          // has IN/OUT; its state is still to come
+      return typeof slot.pluginPower.value === 'boolean' ? 'power' : undefined;
+    }
+
+    /** Whether the tape in `slot` is on; undefined when it cannot be switched (see tapeSwitch). */
+    tapeOn(slot) {
+      const how = this.tapeSwitch(slot);
+      return how === 'in' ? slot.in.value : how === 'power' ? slot.pluginPower.value : undefined;
+    }
+
+    /** Switch the tape in `slot` on or off, each as LUNA's own button does, in one undo step. */
+    async setTapeOn(slot, on) {
+      if (this.tapeSwitch(slot) === 'in') return slot.setIn(on);
+      const sessionUid = slot.sessionUid ?? slot.path.split('/')[2];
+      const channelUid = slot.channelUid ?? slot.path.split('/')[4];
+      return this.luna.raw.post(`/sessions/${sessionUid}/contexts/main/commands/set_inserts_power`, {
+        session_uid: sessionUid, channel_uid: channelUid, inserts: [slot.id], value: on,
+      });
+    }
+
     tapeControl(key) {
       const { roles, kind } = this.deck;
       if (key.role === 'speed') return kind === 'atr' && roles.head ? roles.head : roles.speed ?? roles.head;
@@ -1475,9 +1522,10 @@ const AddOnLogic = (() => {
       }
       const { slot } = deck;
       if (key.role === 'power') {
-        // The track's tape Power button: the slot's in/out, through LUNA's undoable path.
-        if (slot && slot.in.value !== undefined) {
-          await slot.setIn(!slot.in.value);
+        // The track's tape on/off: the slot's IN/OUT, or its power where it has none.
+        const on = this.tapeOn(slot);
+        if (on !== undefined) {
+          await this.setTapeOn(slot, !on);
           return 'tape';
         }
       }
@@ -1520,7 +1568,7 @@ const AddOnLogic = (() => {
       const { slot, machine } = deck;
       lines.push(`Selected: ${deck.channel.name.value ?? deck.channel.id} (${deck.channel.path})`);
       lines.push(slot
-        ? `Tape slot: plugin_id=${slot.pluginId.value ?? 'none'} name=${slot.pluginName.value ?? ''} in=${slot.in.value} power=${slot.pluginPower.value}`
+        ? `Tape slot: plugin_id=${slot.pluginId.value ?? 'none'} name=${slot.pluginName.value ?? ''} in=${slot.in.value} power=${slot.pluginPower.value} bypass_control=${JSON.stringify(slot.bypassControl.value)} switched by=${this.tapeSwitch(slot) ?? 'nothing'}`
         : 'Tape slot: none');
       lines.push(`Slot parameters (${deck.slotParams.length}):`, ...deck.slotParams.map(describe));
       lines.push(`Channel controls: ${deck.channel.controls.items.map((c) => c.id).join(', ')}`);
@@ -1531,7 +1579,7 @@ const AddOnLogic = (() => {
       } else {
         lines.push('Machine: not read (the slot has the parameters)');
       }
-      lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${this.tapeControl(key)?.id ?? (key.role === 'power' && slot && slot.in.value !== undefined ? 'slot in/out' : 'not found')}`));
+      lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${key.role === 'power' && this.tapeSwitch(slot) ? (this.tapeSwitch(slot) === 'in' ? 'slot in/out' : 'slot power') : this.tapeControl(key)?.id ?? 'not found'}`));
       return lines.join('\n');
     }
 
@@ -1758,10 +1806,10 @@ const AddOnLogic = (() => {
         machine: slot ? (slot.pluginName.value ?? slot.pluginId.value ?? '') : '',
         keys: TAPE_KEYS.map((key) => {
           const control = this.tapeControl(key);
-          const viaSlot = key.role === 'power' && Boolean(slot) && slot.in.value !== undefined;
+          const viaSlot = key.role === 'power' && this.tapeOn(slot) !== undefined;
           const viaEditor = key.role === 'open' && !control && Boolean(slot) && !slot.isEmpty;
           let value = control ? (control.display.value ?? '') : '';
-          if (viaSlot) value = slot.in.value ? 'On' : 'Off';
+          if (viaSlot) value = this.tapeOn(slot) ? 'On' : 'Off';
           if (viaEditor) value = 'Opens the editor';
           return {
             n: key.n,
