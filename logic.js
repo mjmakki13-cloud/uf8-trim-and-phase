@@ -156,6 +156,8 @@ const AddOnLogic = (() => {
     const [x, y] = [parseKey(a), parseKey(b)];
     return x.pc && y.pc && x.port === y.port && x.number === y.number;
   };
+  /** The time of day as HH:MM:SS, for the report's notes. */
+  const clockText = () => new Date().toTimeString().slice(0, 8);
   const keyText = (key) => {
     if (!key) return '';
     const { port, channel, pc, number } = parseKey(key);
@@ -339,6 +341,11 @@ const AddOnLogic = (() => {
       this.buses = [];               // every bus that can carry summing, for the panel and the report
       this.strips = Array.from({ length: STRIPS + 1 }, emptyStrip);
       this.deck = emptyDeck();       // the selected channel's tape machine, for the tape keys
+      this.tapeTried = [];           // what each tape on/off did, for the report
+      this.tapeSeen = [];            // what LUNA said changed on the selected channel, for the report
+      this.tapeProbe = [];           // the selected channel's tape slot as LUNA gives it, for the report
+      this.watched = '';             // the channel whose changes are being noted
+      this.watchOffs = [];
       this.loaded = new WeakMap();   // track or bus -> its controls and tape slot being loaded
       this.machines = new Map();     // tape machine uid -> what was found under tape_machines
       this.gestures = new Map();     // slot id -> the knob or fader move under way
@@ -926,6 +933,7 @@ const AddOnLogic = (() => {
       this.strips = strips;
       this.start = start;
       this.deck = deck;
+      this.watchDeck();
       this.sums = sums;
       this.buses = buses;
       const changed = () => this.changed();
@@ -1499,12 +1507,93 @@ const AddOnLogic = (() => {
 
     /** Switch the tape in `slot` on or off, each as LUNA's own button does, in one undo step. */
     async setTapeOn(slot, on) {
-      if (this.tapeSwitch(slot) === 'in') return slot.setIn(on);
+      const note = (text) => {
+        this.tapeTried.push(`${clockText()} ${on ? 'on' : 'off'}: ${text}`);
+        this.tapeTried.splice(0, Math.max(0, this.tapeTried.length - 12));
+      };
+      if (this.tapeSwitch(slot) === 'in') {
+        await slot.setIn(on);
+        note('set_inserts_in_out sent');
+        return true;
+      }
       const sessionUid = slot.sessionUid ?? slot.path.split('/')[2];
       const channelUid = slot.channelUid ?? slot.path.split('/')[4];
-      return this.luna.raw.post(`/sessions/${sessionUid}/contexts/main/commands/set_inserts_power`, {
-        session_uid: sessionUid, channel_uid: channelUid, inserts: [slot.id], value: on,
-      });
+      // LUNA answers success to a command that changed nothing, so each way is judged by
+      // whether the slot's power then reads as asked; the next way is tried when it does not.
+      const took = async () => {
+        for (let i = 0; i < 6; i += 1) {
+          if (slot.pluginPower.value === on) return true;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await this.luna.store.load(slot.path, { children: false, commands: false, flatvalue: true }).catch(() => {});
+        }
+        return slot.pluginPower.value === on;
+      };
+      const ways = [
+        ['set_inserts_power', () => this.luna.raw.post(`/sessions/${sessionUid}/contexts/main/commands/set_inserts_power`, {
+          session_uid: sessionUid, channel_uid: channelUid, inserts: [slot.id], value: on,
+        })],
+        ['plugin_power written', () => this.luna.raw.set(`${slot.path}/plugin_power`, on)],
+      ];
+      for (const [name, run] of ways) {
+        try {
+          const reply = await run();
+          if (await took()) {
+            note(`${name}: power now reads ${on}`);
+            return true;
+          }
+          note(`${name}: LUNA answered ${JSON.stringify(reply) ?? 'nothing'} and power still reads ${slot.pluginPower.value}`);
+        } catch (e) {
+          note(`${name}: LUNA refused, ${e?.code ?? ''} ${e?.message ?? e}`);
+        }
+      }
+      return false;
+    }
+
+    /** Note what LUNA says changes on the selected channel, so the report can show what its own tape button does. */
+    watchDeck() {
+      const path = this.deck.channel?.path ?? '';
+      if (path === this.watched) return;
+      for (const off of this.watchOffs.splice(0)) off();
+      this.watched = path;
+      this.tapeSeen = [];
+      if (!path) return;
+      const seen = (event) => {
+        if (!event?.path || !`${event.path}/`.startsWith(`${path}/`) || /meter|peak|level|clip/i.test(event.path.slice(path.length))) return;
+        const text = `${event.path.slice(path.length) || '/'}${event.operation ? ` (${event.operation})` : ''} = ${(JSON.stringify(event.data) ?? '').slice(0, 160)}`;
+        const last = this.tapeSeen[this.tapeSeen.length - 1];
+        if (last && last.slice(9) === text) return;
+        this.tapeSeen.push(`${clockText()} ${text}`);
+        this.tapeSeen.splice(0, Math.max(0, this.tapeSeen.length - 40));
+      };
+      try {
+        this.watchOffs.push(this.luna.store.onEvent(seen));
+        this.watchOffs.push(this.luna.raw.subscribe(path, seen));
+        const slot = this.deck.slot;
+        if (slot) this.watchOffs.push(this.luna.raw.subscribe(slot.path, seen, { recursive: true }));
+      } catch (e) {
+        this.tapeSeen.push(`could not watch: ${e?.message ?? e}`);
+      }
+    }
+
+    /** Read the selected channel's tape slot, and the commands LUNA offers for it, as LUNA gives them: for the report. */
+    async probeTape() {
+      const { channel, slot } = this.deck;
+      const lines = [];
+      const read = async (title, path, options, most) => {
+        try {
+          lines.push(`${title}: ${(JSON.stringify(await this.luna.raw.get(path, options)) ?? '').slice(0, most)}`);
+        } catch (e) {
+          lines.push(`${title}: could not be read, ${e?.code ?? ''} ${e?.message ?? e}`);
+        }
+      };
+      if (channel) {
+        const session = channel.path.split('/').slice(0, 3).join('/');
+        if (slot) await read('Tape slot as LUNA gives it', slot.path, { children: false, commands: true, flatvalue: true }, 2500);
+        await read('Channel as LUNA gives it', channel.path, { children: false, commands: true, flatvalue: true }, 3500);
+        await read('Edit commands', `${session}/contexts/main/commands`, { properties: false, children: false, commands: true }, 3500);
+        await read('LUNA', '/', { children: false, commands: false, flatvalue: true }, 600);
+      }
+      this.tapeProbe = lines;
     }
 
     tapeControl(key) {
@@ -1525,8 +1614,13 @@ const AddOnLogic = (() => {
         // The track's tape on/off: the slot's IN/OUT, or its power where it has none.
         const on = this.tapeOn(slot);
         if (on !== undefined) {
-          await this.setTapeOn(slot, !on);
-          return 'tape';
+          if (await this.setTapeOn(slot, !on)) {
+            if (this.error.startsWith('LUNA did not switch')) this.error = '';
+            return 'tape';
+          }
+          this.error = 'LUNA did not switch this tape. In UF8 setup, click Read under LUNA report, then Copy, and send it.';
+          this.notify();
+          return 'no-control';
         }
       }
       const control = this.tapeControl(key);
@@ -1579,6 +1673,9 @@ const AddOnLogic = (() => {
       } else {
         lines.push('Machine: not read (the slot has the parameters)');
       }
+      lines.push('Tape on/off tries (newest last):', ...(this.tapeTried.length ? this.tapeTried.map((t) => `  ${t}`) : ['  none yet']));
+      lines.push('Changes LUNA reported on this channel (newest last):', ...(this.tapeSeen.length ? this.tapeSeen.map((t) => `  ${t}`) : ['  none yet']));
+      lines.push(...this.tapeProbe);
       lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${key.role === 'power' && this.tapeSwitch(slot) ? (this.tapeSwitch(slot) === 'in' ? 'slot in/out' : 'slot power') : this.tapeControl(key)?.id ?? 'not found'}`));
       return lines.join('\n');
     }
@@ -1725,6 +1822,7 @@ const AddOnLogic = (() => {
       this.devicesOff?.();
       for (const off of this.sessionOffs.splice(0)) off();
       for (const off of this.stripOffs.splice(0)) off();
+      for (const off of this.watchOffs.splice(0)) off();
       for (const id of [...this.gestures.keys()]) void this.finish(id);
       clearTimeout(this.feedbackTimer);
       clearTimeout(this.backupTimer);

@@ -397,6 +397,7 @@ $('labelsCopy').onclick = async () => {
 $('reportRead').onclick = async () => {
   $('report').value = 'Reading...';
   await surface.rescanTape().catch(() => {});
+  await surface.probeTape().catch(() => {});
   $('report').value = surface.report();
 };
 $('reportCopy').onclick = () => copyFrom($('report'));
