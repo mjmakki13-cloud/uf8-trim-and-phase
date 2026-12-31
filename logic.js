@@ -49,6 +49,10 @@ const AddOnLogic = (() => {
   const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
   const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
   const BANK_MS = 500;                // a bank select this long before a program change belongs to it
+  const TAPE_PRESS_MS = 400;          // SEND/PLUG-IN 1 heard again this soon is the same press (see SLOTS)
+  const WATCH_MS = 10000;             // how long "Watch LUNA" notes what LUNA changes
+  // Changes LUNA makes all the time, which say nothing about a button being clicked.
+  const WATCH_NOISE = /meter|\/level|\/peak|\/clip$|spectrum|midi_events|\/silent$|skip_plugin_processing|restoring_state|\/latency$|playhead|\/position|\/stats/i;
   const FEEDBACK_MS = 40;
   const REBIND_MS = 150;
   // LUNA's strip controls (docs/EVIDENCE.md, facts 26 and 134). A mono track has the `_mono`
@@ -341,6 +345,9 @@ const AddOnLogic = (() => {
       this.buses = [];               // every bus that can carry summing, for the panel and the report
       this.strips = Array.from({ length: STRIPS + 1 }, emptyStrip);
       this.deck = emptyDeck();       // the selected channel's tape machine, for the tape keys
+      this.tapeOnAt = -Infinity;     // when SEND/PLUG-IN 1 was last heard
+      this.lunaSeen = [];            // what "Watch LUNA" saw change
+      this.lunaWatch = null;         // the watch under way
       this.tapeTried = [];           // what each tape on/off did, for the report
       this.tapeSeen = [];            // what LUNA said changed on the selected channel, for the report
       this.tapeProbe = [];           // the selected channel's tape slot as LUNA gives it, for the report
@@ -1152,7 +1159,8 @@ const AddOnLogic = (() => {
      * control to reach LUNA's value), or why nothing happened.
      */
     receive(port, channel, number, value, pc = false) {
-      return this.enqueue(() => this.handle(port, channel, number, value, pc));
+      const heard = this.now();        // when it arrived: the queue may hold it back behind a tape switch
+      return this.enqueue(() => this.handle(port, channel, number, value, pc, heard));
     }
 
     pressed(value, pc) {
@@ -1187,7 +1195,7 @@ const AddOnLogic = (() => {
       return true;
     }
 
-    async handle(port, channel, number, value, pc) {
+    async handle(port, channel, number, value, pc, heard = this.now()) {
       const at = `${port}|${channel}`;
       if (pc) {
         const bank = this.banks.get(at);
@@ -1243,6 +1251,14 @@ const AddOnLogic = (() => {
       }
       if (slot.kind === 'tape' || slot.kind === 'tapeOn') {
         if (!this.pressed(value, pc)) return 'release';
+        if (slot.kind === 'tapeOn') {
+          // One press of SEND/PLUG-IN 1 arrives as several program changes, one per channel
+          // SSL 360 sends it on: each would switch the tape again, and an even number of them
+          // would leave it as it was. Those close together are one press.
+          const again = heard - this.tapeOnAt < TAPE_PRESS_MS;
+          this.tapeOnAt = heard;
+          if (again) return 'same-press';
+        }
         return this.pressTape(slot.tape);
       }
       if (slot.sum !== undefined) return this.handleSum(slot, key, before, value, pc);
@@ -1509,7 +1525,7 @@ const AddOnLogic = (() => {
     async setTapeOn(slot, on) {
       const note = (text) => {
         this.tapeTried.push(`${clockText()} ${on ? 'on' : 'off'}: ${text}`);
-        this.tapeTried.splice(0, Math.max(0, this.tapeTried.length - 12));
+        this.tapeTried.splice(0, Math.max(0, this.tapeTried.length - 30));
       };
       if (this.tapeSwitch(slot) === 'in') {
         await slot.setIn(on);
@@ -1558,21 +1574,76 @@ const AddOnLogic = (() => {
       this.tapeSeen = [];
       if (!path) return;
       const seen = (event) => {
-        if (!event?.path || !`${event.path}/`.startsWith(`${path}/`) || /meter|peak|level|clip/i.test(event.path.slice(path.length))) return;
+        if (!event?.path || !`${event.path}/`.startsWith(`${path}/`) || WATCH_NOISE.test(event.path.slice(path.length))) return;
         const text = `${event.path.slice(path.length) || '/'}${event.operation ? ` (${event.operation})` : ''} = ${(JSON.stringify(event.data) ?? '').slice(0, 160)}`;
-        const last = this.tapeSeen[this.tapeSeen.length - 1];
-        if (last && last.slice(9) === text) return;
         this.tapeSeen.push(`${clockText()} ${text}`);
-        this.tapeSeen.splice(0, Math.max(0, this.tapeSeen.length - 40));
+        this.tapeSeen.splice(0, Math.max(0, this.tapeSeen.length - 80));
       };
-      try {
-        this.watchOffs.push(this.luna.store.onEvent(seen));
-        this.watchOffs.push(this.luna.raw.subscribe(path, seen));
-        const slot = this.deck.slot;
-        if (slot) this.watchOffs.push(this.luna.raw.subscribe(slot.path, seen, { recursive: true }));
-      } catch (e) {
-        this.tapeSeen.push(`could not watch: ${e?.message ?? e}`);
+      this.watchOffs.push(this.luna.store.onEvent(seen));
+    }
+
+    /**
+     * Note everything LUNA changes for WATCH_MS around the selected channel: the channel and
+     * all below it, the session's tape machines, its undo steps and the session itself. Click
+     * a button in LUNA meanwhile and the report shows what that button really sets.
+     * The subscriptions are left in place afterwards: ending one could end the SDK's own on
+     * the same path. This is for finding things out, not for everyday use.
+     */
+    async watchLuna(ms = WATCH_MS) {
+      const { channel } = this.deck;
+      if (!channel) {
+        this.lunaSeen = ['No track or bus is selected in LUNA.'];
+        return;
       }
+      const session = channel.path.split('/').slice(0, 3).join('/');
+      const seen = new Map();
+      const watch = { on: true };
+      this.lunaWatch = watch;
+      const note = (event) => {
+        if (!watch.on || !event?.path || WATCH_NOISE.test(event.path)) return;
+        const key = event.path.startsWith(channel.path) ? `<channel>${event.path.slice(channel.path.length)}` : event.path.startsWith(session) ? `<session>${event.path.slice(session.length)}` : event.path;
+        const value = `${event.operation ? `(${event.operation}) ` : ''}${(JSON.stringify(event.data) ?? '').slice(0, 200)}`;
+        const had = seen.get(key);
+        if (had) had.values.length < 6 && had.values.push(`${clockText()} ${value}`);
+        else if (seen.size < 150) seen.set(key, { values: [`${clockText()} ${value}`] });
+      };
+      const lines = [`Watched LUNA for ${ms / 1000} s from ${clockText()}, selected: ${nameOf(channel)}`];
+      for (const [path, recursive] of [[channel.path, true], [`${session}/tape_machines`, true], [`${session}/undo_queues`, true], [session, false]]) {
+        try {
+          this.luna.raw.subscribe(path, note, { recursive });
+        } catch (e) {
+          lines.push(`could not watch ${path}: ${e?.message ?? e}`);
+        }
+      }
+      const off = this.luna.store.onEvent(note);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      watch.on = false;
+      off();
+      lines.push(...(seen.size ? [...seen].map(([key, { values }]) => `  ${key}: ${values.join(' | ')}`) : ['  nothing changed']));
+      const read = async (title, path, options, pick, most) => {
+        try {
+          const data = await this.luna.raw.get(path, options);
+          lines.push(`${title}: ${(JSON.stringify(pick ? pick(data) : data) ?? '').slice(0, most)}`);
+        } catch (e) {
+          lines.push(`${title}: could not be read, ${e?.code ?? ''} ${e?.message ?? e}`);
+        }
+      };
+      const names = (data) => (data?.commands ?? []).map((c) => c.path ?? c);
+      const slot = this.deck.slot;
+      await read('Edit command names', `${session}/contexts/main/commands`, { properties: false, children: false, commands: true }, names, 6000);
+      await read('Session command names', session, { properties: false, children: false, commands: true }, names, 4000);
+      await read('Channel command names', channel.path, { properties: false, children: false, commands: true }, names, 1500);
+      if (slot) {
+        await read('Tape slot command names', slot.path, { properties: false, children: false, commands: true }, names, 1500);
+        await read('Tape slot and all below it', slot.path, { recursive: true, levels: 3, commands: false, flatvalue: true, propfilter: ['uid', 'name', 'type', 'control_type', 'value', 'string_value', 'enabled', 'plugin_power', 'bypass_control', 'plugin_id'] }, null, 7000);
+      }
+      await read('Tape machines', `${session}/tape_machines`, { recursive: true, levels: 2, commands: true, flatvalue: true }, null, 5000);
+      await read('Undo steps', `${session}/undo_queues`, { recursive: true, levels: 3, commands: false, flatvalue: true }, (data) => {
+        const text = JSON.stringify(data) ?? '';
+        return text.length > 5000 ? `${text.slice(0, 1500)} ... ${text.slice(-3500)}` : text;
+      }, 5200);
+      this.lunaSeen = lines;
+      if (this.lunaWatch === watch) this.lunaWatch = null;
     }
 
     /** Read the selected channel's tape slot, and the commands LUNA offers for it, as LUNA gives them: for the report. */
@@ -1676,6 +1747,7 @@ const AddOnLogic = (() => {
       lines.push('Tape on/off tries (newest last):', ...(this.tapeTried.length ? this.tapeTried.map((t) => `  ${t}`) : ['  none yet']));
       lines.push('Changes LUNA reported on this channel (newest last):', ...(this.tapeSeen.length ? this.tapeSeen.map((t) => `  ${t}`) : ['  none yet']));
       lines.push(...this.tapeProbe);
+      if (this.lunaSeen.length) lines.push('', ...this.lunaSeen, '');
       lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${key.role === 'power' && this.tapeSwitch(slot) ? (this.tapeSwitch(slot) === 'in' ? 'slot in/out' : 'slot power') : this.tapeControl(key)?.id ?? 'not found'}`));
       return lines.join('\n');
     }

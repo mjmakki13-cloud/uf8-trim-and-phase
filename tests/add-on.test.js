@@ -842,16 +842,17 @@ describe('UF8 Trim and Phase', () => {
 
   it('turns the selected track\'s tape on and off from SEND/PLUG-IN 1, a program change that differs on each page', async () => {
     const ctx = await connected({ tape: ['Kick', 'Snare'], machines: true });
-    const press = async (program, port = 'p5') => {
+    const press = async (program, port = 'p5', rest = 1000) => {
       ctx.engine.receiveMidi(port, [[0xc0, program, 0]]);
       await quiet(ctx);
+      ctx.clock.ms += rest;
     };
     const power = (id) => ctx.engine.value(tapeParam(id, 'bypass'), 'string_value');
 
     // Learned once on each of the five pages: SSL 360 gives the key programs 1, 9, 17, 25 and 33.
     ctx.surface.learn(['tapeOn1', 'tapeOn2', 'tapeOn3', 'tapeOn4', 'tapeOn5']);
     expect(ctx.surface.view().learning).toMatchObject({ label: 'SEND/PLUG-IN 1 on page 1 (tape on/off)', left: 5 });
-    for (const program of [0, 8, 8, 16, 24, 32]) await press(program);     // a repeat is not taken twice
+    for (const program of [0, 8, 8, 16, 24, 32]) await press(program, 'p5', 0);     // a repeat is not taken twice
     expect(ctx.surface.view().learning).toBe(null);
     expect(ctx.surface.view().mapped).toMatchObject({ tapeOn1: 'P5 Ch 1 PC 0', tapeOn2: 'P5 Ch 1 PC 8', tapeOn5: 'P5 Ch 1 PC 32', tapeOn6: '' });
     ctx.clock.ms += 5000;                                                   // the keys have come to rest
@@ -991,6 +992,7 @@ describe('UF8 Trim and Phase', () => {
     const press = async () => {
       ctx.engine.receiveMidi('p5', [[0xc0, 0, 0]]);
       await quiet(ctx);
+      ctx.clock.ms += 1000;
     };
     await selectInLuna(ctx, 'Kick');
     expect(key1()).toMatchObject({ found: true, value: 'On' });
@@ -1004,11 +1006,34 @@ describe('UF8 Trim and Phase', () => {
     expect(key1().value).toBe('On');
     expect(ctx.surface.report()).toContain('switched by=power');
 
+    // One press as a real UF8 sends it: the program change on several channels, each with its
+    // bank select. It is one press and switches the tape once, not once per channel.
+    const burst = [5, 12, 13, 0].flatMap((channel) => [[0xb0 + channel, 0, 0], [0xb0 + channel, 32, 0], [0xc0 + channel, 0, 0]]);
+    ctx.engine.receiveMidi('p5', burst);
+    await quiet(ctx);
+    expect(posts.length).toBe(3);
+    expect(key1().value).toBe('Off');
+    ctx.clock.ms += 1000;
+    ctx.engine.receiveMidi('p5', burst);
+    await quiet(ctx);
+    expect(posts.length).toBe(4);
+    expect(key1().value).toBe('On');
+    ctx.clock.ms += 1000;
+
     // A tape with IN/OUT keeps using it, and leaves its power alone.
     await selectInLuna(ctx, 'Snare');
     await press();
     expect(ctx.engine.value(tapeParam('Snare', 'bypass'), 'string_value')).toBe('bypassed');
-    expect(posts.length).toBe(2);
+    expect(posts.length).toBe(4);
+
+    // Watch LUNA: what changes while LUNA's own button is clicked goes in the report.
+    const watching = ctx.surface.watchLuna(300);
+    ctx.engine.setValue('/sessions/abc/tracks/Snare/effects/tape', 'plugin_power', false);
+    await watching;
+    const report = ctx.surface.report();
+    expect(report).toMatch(/Watched LUNA for 0.3 s[^]*<channel>\/effects\/tape\/plugin_power: \d\d:\d\d:\d\d false/);
+    expect(report).toMatch(/Edit command names: \[[^\]]*"set_inserts_in_out"/);
+    expect(report).toContain('Tape slot and all below it: {');
   });
 
   it('writes the tape\'s power itself when LUNA answers the power command and changes nothing, and reports what it tried', async () => {
@@ -1032,6 +1057,7 @@ describe('UF8 Trim and Phase', () => {
     const press = async () => {
       ctx.engine.receiveMidi('p5', [[0xc0, 0, 0]]);
       await quiet(ctx, 1500);
+      ctx.clock.ms += 1000;
     };
     await selectInLuna(ctx, 'Kick');
     await press();
