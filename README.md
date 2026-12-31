@@ -123,6 +123,8 @@ In the panel, open **UF8 setup**.
    page 1, then once on each of pages 2, 3, 4 and 5. SSL 360° can have the key send
    something different on each page, so each page is learned. With a second UF8, its
    button is next to it.
+   Out of the box SSL 360° has all eight SEND/PLUG-IN keys send the same message, so any
+   of them switches the tape until you give a key a Program number of its own.
    For the output keys: in SSL 360°, give SEND/PLUG-IN 2 the Program number 1 and
    SEND/PLUG-IN 3 the Program number 2, on every page. Then click **SEND/PLUG-IN 2: next
    output** and press the key once, and the same for **SEND/PLUG-IN 3: previous output**.
@@ -197,6 +199,9 @@ renamed, moved or recoloured.
   has no way to scroll LUNA's window to it.
 - The UF8's faders and rings do not follow changes made in LUNA unless **Send values back
   to the UF8 (experimental)** is on.
+- The light of a SEND/PLUG-IN key cannot show whether the tape is on: SSL 360° lights it
+  fully while it is held and dimly otherwise. The panel shows On or Off.
+- The output keys step through Main and the buses. Hardware outputs are not in the list.
 - If a tape or summing control does nothing, select a track with tape, click **Read** under
   **LUNA report**, and look for "not found".
 - "No SSL V-MIDI port found" at the top of the panel usually means SSL 360° is not running.

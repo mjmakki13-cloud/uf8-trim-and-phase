@@ -1361,7 +1361,7 @@ describe('UF8 Trim and Phase', () => {
     await released(safe);
     expect(safe.surface.settings.map).toEqual(MAP);
     for (const c of [next, own, again, safe]) c.surface.dispose();
-  });
+  }, 15000);   // one store here never answers, and is given up on after three real seconds
 
   it('reads and writes LUNA\'s preferences for this computer, initialising the value first each time', async () => {
     const calls = [];

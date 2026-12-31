@@ -408,23 +408,6 @@ $('reportRead').onclick = async () => {
   await surface.probeTape().catch(() => {});
   $('report').value = surface.report();
 };
-$('reportWatch').onclick = async () => {
-  // Ten seconds of noting what LUNA changes: click the button in question in LUNA meanwhile.
-  const started = Date.now();
-  const tick = setInterval(() => {
-    $('report').value = `Watching LUNA: click the button in LUNA now. ${Math.max(0, 10 - Math.round((Date.now() - started) / 1000))} s left...`;
-  }, 250);
-  $('reportWatch').disabled = true;
-  try {
-    await surface.watchLuna();
-    await surface.rescanTape().catch(() => {});
-    await surface.probeTape().catch(() => {});
-  } finally {
-    clearInterval(tick);
-    $('reportWatch').disabled = false;
-  }
-  $('report').value = surface.report();
-};
 $('reportCopy').onclick = () => copyFrom($('report'));
 $('backupShow').onclick = () => {
   $('backup').value = surface.exportSettings();
