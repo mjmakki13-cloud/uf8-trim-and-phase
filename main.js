@@ -2,7 +2,7 @@
 // AddOnLogic.Surface (which hears the UF8 and edits LUNA), and paints what it reports.
 
 const $ = (id) => document.getElementById(id);
-const { UNIT, STRIPS, SELECTED, TAPE_KEYS, SUMS, SUM_ORDER, UF1_PAGES, SUM_ACTIONS } = AddOnLogic;
+const { UNIT, STRIPS, SELECTED, TAPE_KEYS, SUMS, SUM_ORDER, UF1_PAGES, SUM_ACTIONS, PAGE_COUNT } = AddOnLogic;
 
 let storage;
 try {
@@ -345,6 +345,8 @@ function learnIds(button) {
   if (what === 'sum') return ['sumHr', 'sumTrim', 'sumA', 'sumB'].map((kind) => `${kind}${button.dataset.sum}`);
   // A UF1 page's four soft keys, left to right: two above each pair of V-Pots.
   if (what === 'soft') return [0, UF1_PAGES].flatMap((pair) => ['sumSa', 'sumSb'].map((kind) => `${kind}${Number(button.dataset.page) + pair}`));
+  // SEND/PLUG-IN 1 of one UF8, once on each of its five pages.
+  if (what === 'tapeOn') return Array.from({ length: PAGE_COUNT }, (_, i) => `${what}${from + i}`);
   return from ? Array.from({ length: UNIT }, (_, i) => `${what}${from + i}`) : [what];
 }
 $('device').onchange = () => {

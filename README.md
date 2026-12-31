@@ -25,6 +25,7 @@ controllers.
 | Moving any fader | Also selects that strip's track in LUNA (can be turned off) |
 | PAGE keys, pages 1 to 4 | The next 16 tracks (the next 8 with one UF8) |
 | Page 5, soft keys 1 to 8 | Tape machine of the track selected in LUNA |
+| SEND/PLUG-IN 1, any page | Tape on or off for the track selected in LUNA |
 | Page 5, faders | Track delay |
 
 | On the UF1 | In LUNA |
@@ -117,10 +118,13 @@ In the panel, open **UF8 setup**.
    one) and **Faders: saturation** (move each one).
 6. With a second UF8, repeat steps 4 and 5 in its own row.
 7. Go to page 5 on the UF8. Click **Soft keys: tape 1–8**, then press soft keys 1 to 8.
-8. On the UF1, for each of its five pages: go to the page, click that page's number in the
+8. Click **First UF8: SEND/PLUG-IN 1**, then press the UF8's **SEND/PLUG-IN 1** key on
+   page 1, then on pages 2, 3, 4 and 5. SSL 360° has the key send a different program
+   change on each page, so each page is learned. With a second UF8, its button is next to it.
+9. On the UF1, for each of its five pages: go to the page, click that page's number in the
    three **UF1** rows, one row at a time, and move the controls the row names.
-9. Optional: click **Selected trim** and move the UF1's fader, then click **Selected phase**
-   and press the key you chose.
+10. Optional: click **Selected trim** and move the UF1's fader, then click **Selected phase**
+    and press the key you chose.
 
 Pages 2 to 4, and page 5's faders, need no teaching: the Add On works them out from page 1.
 You do this once. What it has learned is kept on your computer, so every session, new ones
@@ -149,6 +153,8 @@ renamed, moved or recoloured.
 
 - **Pages.** Press a PAGE key and move any control: the panel and the Add On switch to that
   page before the control acts, so the edit lands on the right track.
+- **Tape on or off, from any page.** Select a track, by moving its fader or in LUNA, then
+  press **SEND/PLUG-IN 1**. It is the same switch as tape key 1 on page 5.
 - **Tape keys (UF8 page 5).** 1 tape on or off, 2 tape type, 3 speed (IPS), 4 CAL, 5 the
   ATR-102's extra controls, 6 Auto Cal, 7 Noise, 8 NAB. They work the tape machine of the
   track selected in LUNA. Type, speed and CAL belong to the machine, so they change for

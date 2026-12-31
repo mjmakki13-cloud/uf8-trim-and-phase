@@ -840,6 +840,58 @@ describe('UF8 Trim and Phase', () => {
     expect(shown(ctx, atr('noise'))).toBe('On');
   });
 
+  it('turns the selected track\'s tape on and off from SEND/PLUG-IN 1, a program change that differs on each page', async () => {
+    const ctx = await connected({ tape: ['Kick', 'Snare'], machines: true });
+    const press = async (program, port = 'p5') => {
+      ctx.engine.receiveMidi(port, [[0xc0, program, 0]]);
+      await quiet(ctx);
+    };
+    const power = (id) => ctx.engine.value(tapeParam(id, 'bypass'), 'string_value');
+
+    // Learned once on each of the five pages: SSL 360 gives the key programs 1, 9, 17, 25 and 33.
+    ctx.surface.learn(['tapeOn1', 'tapeOn2', 'tapeOn3', 'tapeOn4', 'tapeOn5']);
+    expect(ctx.surface.view().learning).toMatchObject({ label: 'SEND/PLUG-IN 1 on page 1 (tape on/off)', left: 5 });
+    for (const program of [0, 8, 8, 16, 24, 32]) await press(program);     // a repeat is not taken twice
+    expect(ctx.surface.view().learning).toBe(null);
+    expect(ctx.surface.view().mapped).toMatchObject({ tapeOn1: 'P5 Ch 1 PC 0', tapeOn2: 'P5 Ch 1 PC 8', tapeOn5: 'P5 Ch 1 PC 32', tapeOn6: '' });
+    ctx.clock.ms += 5000;                                                   // the keys have come to rest
+
+    // No track selected: nothing happens.
+    const before = writes(ctx).length;
+    await press(0);
+    expect(writes(ctx).length).toBe(before);
+
+    // The selected track's tape, from whichever page the UF8 is on; the page shown stays.
+    await selectInLuna(ctx, 'Snare');
+    await press(16);
+    expect(power('Snare')).toBe('bypassed');
+    expect(power('Kick')).toBe('in');
+    expect(ctx.surface.view().page.number).toBe(1);
+    await press(0);
+    expect(power('Snare')).toBe('in');
+    await selectInLuna(ctx, 'Kick');
+    await press(32);
+    expect(power('Kick')).toBe('bypassed');
+    expect(power('Snare')).toBe('in');
+
+    // Another program, the same program on another port, and a track without tape: nothing.
+    const after = writes(ctx).length;
+    await press(1);
+    await press(0, 'p6');
+    await selectInLuna(ctx, 'Hat');
+    await press(0);
+    expect(writes(ctx).length).toBe(after);
+    expect(power('Kick')).toBe('bypassed');
+
+    // The second UF8 has its own key, on its own port.
+    ctx.surface.learn(['tapeOn6']);
+    await press(0, 'p6');
+    ctx.clock.ms += 5000;
+    await selectInLuna(ctx, 'Kick');
+    await press(0, 'p6');
+    expect(power('Kick')).toBe('in');
+  });
+
   it('learns the tape keys on page 5, where the soft keys are also the phase keys of page 1', async () => {
     const ctx = await connected({ tape: ['Kick'], machines: true });
     await selectInLuna(ctx, 'Kick');

@@ -103,6 +103,14 @@ const AddOnLogic = (() => {
     { id: 'selPhase', kind: 'phase', strip: SELECTED, label: 'Selected track phase' },
   );
   for (const key of TAPE_KEYS) SLOTS.push({ id: `tape${key.n}`, kind: 'tape', tape: key, label: `Tape key ${key.n} (${key.label})` });
+  // Tape on/off for the selected track from any page: a UF8's SEND/PLUG-IN key 1. SSL 360
+  // has it send a program change, a different one on each of the five pages, so it is
+  // learned page by page (1-5 are the first UF8's pages, 6-10 the second's).
+  for (let unit = 0; unit < 2; unit++) {
+    for (let page = 0; page < PAGE_COUNT; page++) {
+      SLOTS.push({ id: `tapeOn${unit * PAGE_COUNT + page + 1}`, kind: 'tapeOn', tape: TAPE_KEYS[0], label: `${unit ? 'Second UF8: ' : ''}SEND/PLUG-IN 1 on page ${page + 1} (tape on/off)` });
+    }
+  }
   // The UF1: on each of its five pages, V-Pots 1-2 and their pushes work one bus's summing
   // and V-Pots 3-4 and theirs another's. Each is learned as it is, so SSL 360 may tell the
   // pages apart by channel or by CC number.
@@ -1147,7 +1155,7 @@ const AddOnLogic = (() => {
         if (!strip.delay.length) return 'no-control';
         return this.move(`delay${slot.strip + 1}`, 'delay', strip.delay, before, value, this.settings.delayRange);
       }
-      if (slot.kind === 'tape') {
+      if (slot.kind === 'tape' || slot.kind === 'tapeOn') {
         if (!this.pressed(value, pc)) return 'release';
         return this.pressTape(slot.tape);
       }
@@ -1556,7 +1564,7 @@ const AddOnLogic = (() => {
       let count = 0;
       for (const slot of SLOTS) {
         const learned = this.settings.map[slot.id];
-        if (!learned || slot.kind === 'tape' || slot.kind === 'reset' || slot.sum !== undefined || this.gestures.has(slot.id)) continue;
+        if (!learned || slot.kind === 'tape' || slot.kind === 'tapeOn' || slot.kind === 'reset' || slot.sum !== undefined || this.gestures.has(slot.id)) continue;
         if (slot.paged && this.page >= PAGES) continue;
         const base = parseKey(learned);
         if (base.pc) continue;
