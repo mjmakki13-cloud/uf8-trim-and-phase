@@ -49,10 +49,10 @@ const AddOnLogic = (() => {
   const ECHO_MS = 300;                // a value just sent to the UF8 coming straight back is an echo
   const LEARN_HOLD_MS = 600;          // a knob still turning after it was learned edits nothing
   const BANK_MS = 500;                // a bank select this long before a program change belongs to it
-  const TAPE_PRESS_MS = 400;          // SEND/PLUG-IN 1 heard again this soon is the same press (see SLOTS)
+  const TAPE_PRESS_MS = 500;          // SEND/PLUG-IN 1 heard again this soon is the same press (see SLOTS)
   const WATCH_MS = 10000;             // how long "Watch LUNA" notes what LUNA changes
   // Changes LUNA makes all the time, which say nothing about a button being clicked.
-  const WATCH_NOISE = /meter|\/level|\/peak|\/clip$|spectrum|midi_events|\/silent$|skip_plugin_processing|restoring_state|\/latency$|playhead|\/position|\/stats/i;
+  const WATCH_NOISE = /meter|device_sample|\/level|\/peak|\/clip$|spectrum|midi_events|\/silent$|skip_plugin_processing|restoring_state|\/latency$|playhead|\/position|\/stats/i;
   const FEEDBACK_MS = 40;
   const REBIND_MS = 150;
   // LUNA's strip controls (docs/EVIDENCE.md, facts 26 and 134). A mono track has the `_mono`
@@ -957,7 +957,7 @@ const AddOnLogic = (() => {
           this.rebindSoon();
         };
         this.stripOffs.push(slot.pluginId.onChange(reload), slot.controls.onChange(reload), slot.in.onChange(changed));
-        this.stripOffs.push(slot.pluginPower.onChange(changed), slot.bypassControl.onChange(changed));
+        this.stripOffs.push(slot.pluginPower.onChange(changed), slot.bypassControl.onChange(changed), slot.enabled.onChange(changed));
       };
       for (const strip of strips) {
         follow(strip.track, strip.slot, strip.plugin);
@@ -1503,22 +1503,33 @@ const AddOnLogic = (() => {
 
     /** The parameter tape key `key` works, on the selected channel's machine. */
     /**
-     * How a tape slot is switched off and on: 'in' through its IN/OUT control, or 'power'
-     * where the plugin has none. LUNA then ignores IN/OUT and offers only the slot's power
-     * switch, which is how the tape on a track turns out to be (the ATR-102 has IN/OUT).
+     * How a tape slot is switched off and on.
+     *  'in'       its IN/OUT control, where the plugin has one (the ATR-102 on a bus).
+     *  'enabled'  the slot's own `enabled`, where it has none. That is what the Power button
+     *             of a track's tape sets in LUNA ("Enable Tape Machine" in its undo list),
+     *             found by watching a real LUNA 3.1 while the button was clicked. The slot's
+     *             power (`plugin_power`) is a different switch: it silences the tape too, but
+     *             LUNA's button neither sets nor shows it.
+     *  'power'    the slot's power, where LUNA reports no `enabled`.
      * Undefined for an empty slot and until LUNA has said which it is.
      */
     tapeSwitch(slot) {
       if (!slot || slot.isEmpty) return undefined;
       if (slot.in.value !== undefined) return 'in';
       if (slot.bypassControl.value) return undefined;          // has IN/OUT; its state is still to come
+      if (typeof slot.enabled.value === 'boolean') return 'enabled';
       return typeof slot.pluginPower.value === 'boolean' ? 'power' : undefined;
     }
 
-    /** Whether the tape in `slot` is on; undefined when it cannot be switched (see tapeSwitch). */
+    /**
+     * Whether the tape in `slot` is on; undefined when it cannot be switched (see tapeSwitch).
+     * A tape that is enabled but powered off passes no tape sound, so it reads as off.
+     */
     tapeOn(slot) {
       const how = this.tapeSwitch(slot);
-      return how === 'in' ? slot.in.value : how === 'power' ? slot.pluginPower.value : undefined;
+      if (how === 'in') return slot.in.value;
+      if (how === 'enabled') return slot.enabled.value && slot.pluginPower.value !== false;
+      return how === 'power' ? slot.pluginPower.value : undefined;
     }
 
     /** Switch the tape in `slot` on or off, each as LUNA's own button does, in one undo step. */
@@ -1532,37 +1543,46 @@ const AddOnLogic = (() => {
         note('set_inserts_in_out sent');
         return true;
       }
+      const how = this.tapeSwitch(slot);
       const sessionUid = slot.sessionUid ?? slot.path.split('/')[2];
       const channelUid = slot.channelUid ?? slot.path.split('/')[4];
-      // LUNA answers success to a command that changed nothing, so each way is judged by
-      // whether the slot's power then reads as asked; the next way is tried when it does not.
-      const took = async () => {
+      const reads = (prop) => (prop === 'enabled' ? slot.enabled.value : slot.pluginPower.value);
+      // LUNA answers success to a write that changed nothing, so each way is judged by
+      // whether the slot then reads as asked; the next way is tried when it does not.
+      const took = async (prop, value) => {
         for (let i = 0; i < 6; i += 1) {
-          if (slot.pluginPower.value === on) return true;
-          await new Promise((resolve) => setTimeout(resolve, 100));
           await this.luna.store.load(slot.path, { children: false, commands: false, flatvalue: true }).catch(() => {});
+          if (reads(prop) === value) return true;
+          await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        return slot.pluginPower.value === on;
+        return reads(prop) === value;
       };
-      const ways = [
-        ['set_inserts_power', () => this.luna.raw.post(`/sessions/${sessionUid}/contexts/main/commands/set_inserts_power`, {
-          session_uid: sessionUid, channel_uid: channelUid, inserts: [slot.id], value: on,
-        })],
-        ['plugin_power written', () => this.luna.raw.set(`${slot.path}/plugin_power`, on)],
-      ];
-      for (const [name, run] of ways) {
+      const power = (value) => this.luna.raw.post(`/sessions/${sessionUid}/contexts/main/commands/set_inserts_power`, {
+        session_uid: sessionUid, channel_uid: channelUid, inserts: [slot.id], value,
+      });
+      const attempt = async (name, prop, value, run) => {
         try {
           const reply = await run();
-          if (await took()) {
-            note(`${name}: power now reads ${on}`);
+          if (await took(prop, value)) {
+            note(`${name}: ${prop} now reads ${value}`);
             return true;
           }
-          note(`${name}: LUNA answered ${JSON.stringify(reply) ?? 'nothing'} and power still reads ${slot.pluginPower.value}`);
+          note(`${name}: LUNA answered ${JSON.stringify(reply) ?? 'nothing'} and ${prop} still reads ${reads(prop)}`);
         } catch (e) {
           note(`${name}: LUNA refused, ${e?.code ?? ''} ${e?.message ?? e}`);
         }
+        return false;
+      };
+      if (how === 'enabled') {
+        let done = slot.enabled.value === on || await attempt('enabled written', 'enabled', on, () => this.luna.raw.set(`${slot.path}/enabled`, on));
+        // Switching on also powers the slot: an earlier version of this Add On powered tapes off.
+        if (done && on && slot.pluginPower.value === false) done = await attempt('set_inserts_power', 'plugin_power', true, () => power(true));
+        if (done) return true;
+        note('enabled could not be set: using the slot power instead, which LUNA\'s Power button does not show');
       }
-      return false;
+      if (slot.pluginPower.value === on && how !== 'enabled') return true;
+      return await attempt('set_inserts_power', 'plugin_power', on, () => power(on))
+        || await attempt('plugin_power written', 'plugin_power', on, () => this.luna.raw.set(`${slot.path}/plugin_power`, on));
     }
 
     /** Note what LUNA says changes on the selected channel, so the report can show what its own tape button does. */
@@ -1575,9 +1595,11 @@ const AddOnLogic = (() => {
       if (!path) return;
       const seen = (event) => {
         if (!event?.path || !`${event.path}/`.startsWith(`${path}/`) || WATCH_NOISE.test(event.path.slice(path.length))) return;
+        if (/\/controls\/[^/]+\/(?!(value|string_value)$)[^/]+$/.test(event.path)) return;   // a control's description, re-read
         const text = `${event.path.slice(path.length) || '/'}${event.operation ? ` (${event.operation})` : ''} = ${(JSON.stringify(event.data) ?? '').slice(0, 160)}`;
+        if (this.tapeSeen.slice(-4).some((line) => line.slice(9) === text)) return;
         this.tapeSeen.push(`${clockText()} ${text}`);
-        this.tapeSeen.splice(0, Math.max(0, this.tapeSeen.length - 80));
+        this.tapeSeen.splice(0, Math.max(0, this.tapeSeen.length - 60));
       };
       this.watchOffs.push(this.luna.store.onEvent(seen));
     }
@@ -1604,7 +1626,7 @@ const AddOnLogic = (() => {
         const key = event.path.startsWith(channel.path) ? `<channel>${event.path.slice(channel.path.length)}` : event.path.startsWith(session) ? `<session>${event.path.slice(session.length)}` : event.path;
         const value = `${event.operation ? `(${event.operation}) ` : ''}${(JSON.stringify(event.data) ?? '').slice(0, 200)}`;
         const had = seen.get(key);
-        if (had) had.values.length < 6 && had.values.push(`${clockText()} ${value}`);
+        if (had) had.values.length < 8 && !had.values[had.values.length - 1].endsWith(` ${value}`) && had.values.push(`${clockText()} ${value}`);
         else if (seen.size < 150) seen.set(key, { values: [`${clockText()} ${value}`] });
       };
       const lines = [`Watched LUNA for ${ms / 1000} s from ${clockText()}, selected: ${nameOf(channel)}`];
@@ -1733,7 +1755,7 @@ const AddOnLogic = (() => {
       const { slot, machine } = deck;
       lines.push(`Selected: ${deck.channel.name.value ?? deck.channel.id} (${deck.channel.path})`);
       lines.push(slot
-        ? `Tape slot: plugin_id=${slot.pluginId.value ?? 'none'} name=${slot.pluginName.value ?? ''} in=${slot.in.value} power=${slot.pluginPower.value} bypass_control=${JSON.stringify(slot.bypassControl.value)} switched by=${this.tapeSwitch(slot) ?? 'nothing'}`
+        ? `Tape slot: plugin_id=${slot.pluginId.value ?? 'none'} name=${slot.pluginName.value ?? ''} in=${slot.in.value} enabled=${slot.enabled.value} power=${slot.pluginPower.value} bypass_control=${JSON.stringify(slot.bypassControl.value)} switched by=${this.tapeSwitch(slot) ?? 'nothing'}`
         : 'Tape slot: none');
       lines.push(`Slot parameters (${deck.slotParams.length}):`, ...deck.slotParams.map(describe));
       lines.push(`Channel controls: ${deck.channel.controls.items.map((c) => c.id).join(', ')}`);
@@ -1748,7 +1770,7 @@ const AddOnLogic = (() => {
       lines.push('Changes LUNA reported on this channel (newest last):', ...(this.tapeSeen.length ? this.tapeSeen.map((t) => `  ${t}`) : ['  none yet']));
       lines.push(...this.tapeProbe);
       if (this.lunaSeen.length) lines.push('', ...this.lunaSeen, '');
-      lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${key.role === 'power' && this.tapeSwitch(slot) ? (this.tapeSwitch(slot) === 'in' ? 'slot in/out' : 'slot power') : this.tapeControl(key)?.id ?? 'not found'}`));
+      lines.push('Matched:', ...TAPE_KEYS.map((key) => `  key ${key.n} ${key.label}: ${key.role === 'power' && this.tapeSwitch(slot) ? { in: 'slot in/out', enabled: 'slot enabled (LUNA\'s Power button)', power: 'slot power' }[this.tapeSwitch(slot)] : this.tapeControl(key)?.id ?? 'not found'}`));
       return lines.join('\n');
     }
 

@@ -969,7 +969,7 @@ describe('UF8 Trim and Phase', () => {
     expect(shown(ctx, phasePath('BGV'))).not.toBe(phase);
   });
 
-  it('switches a tape that has no IN/OUT, as a track\'s is on a real LUNA, with the slot\'s power', async () => {
+  it('switches a track\'s tape, which has no IN/OUT, with the slot\'s enabled: what LUNA\'s own Power button sets', async () => {
     const slot = '/sessions/abc/tracks/Kick/effects/tape';
     const posts = [];
     const ctx = await connected({
@@ -977,9 +977,11 @@ describe('UF8 Trim and Phase', () => {
       tape: ['Kick', 'Snare'],
       machines: true,
       setup: (engine) => {
-        // No bypass control: LUNA ignores IN/OUT for such a plugin and has only its power switch.
-        engine.setValue(slot, 'bypass_control', null);
-        engine.setValue(slot, 'plugin_power', true);
+        // As a real LUNA 3.1 reports a Studer A800 on a track: no bypass control, enabled, and
+        // powered off by an earlier version of this Add On.
+        engine.setValue(slot, 'bypass_control', '');
+        engine.setValue(slot, 'enabled', true);
+        engine.setValue(slot, 'plugin_power', false);
         // The mock of SDK 3.1.2 has no set_inserts_power; this is what LUNA does with it.
         engine.nodes.get(`${CONTEXT}/commands`).commands.set('set_inserts_power', (data, e) => {
           posts.push(data);
@@ -989,54 +991,66 @@ describe('UF8 Trim and Phase', () => {
       },
     });
     const key1 = () => ctx.surface.view().tape.keys[0];
+    const state = () => [ctx.engine.value(slot, 'enabled'), ctx.engine.value(slot, 'plugin_power')];
     const press = async () => {
       ctx.engine.receiveMidi('p5', [[0xc0, 0, 0]]);
       await quiet(ctx);
       ctx.clock.ms += 1000;
     };
     await selectInLuna(ctx, 'Kick');
+    expect(key1()).toMatchObject({ found: true, value: 'Off' });   // enabled, yet no tape sound: off
+    await press();                                                 // on: the power comes back with it
+    expect(state()).toEqual([true, true]);
+    expect(posts).toEqual([{ session_uid: 'abc', channel_uid: 'Kick', inserts: ['tape'], value: true }]);
     expect(key1()).toMatchObject({ found: true, value: 'On' });
-    await press();
-    expect(posts).toEqual([{ session_uid: 'abc', channel_uid: 'Kick', inserts: ['tape'], value: false }]);
-    expect(ctx.engine.value(slot, 'plugin_power')).toBe(false);
-    expect(key1()).toMatchObject({ found: true, value: 'Off' });
-    await ctx.surface.tapeKey(1);                      // the panel's row does the same
+    await press();                                                 // off: enabled alone, as LUNA's button
+    expect(state()).toEqual([false, true]);
+    expect(key1().value).toBe('Off');
+    await ctx.surface.tapeKey(1);                                  // the panel's row does the same
     await quiet(ctx);
-    expect(ctx.engine.value(slot, 'plugin_power')).toBe(true);
+    expect(state()).toEqual([true, true]);
     expect(key1().value).toBe('On');
-    expect(ctx.surface.report()).toContain('switched by=power');
+    expect(posts.length).toBe(1);
+    expect(ctx.surface.report()).toContain('switched by=enabled');
+
+    // LUNA's own Power button shows in the panel.
+    ctx.engine.setValue(slot, 'enabled', false);
+    await quiet(ctx);
+    expect(key1().value).toBe('Off');
+    ctx.engine.setValue(slot, 'enabled', true);
+    await quiet(ctx);
+    expect(key1().value).toBe('On');
 
     // One press as a real UF8 sends it: the program change on several channels, each with its
     // bank select. It is one press and switches the tape once, not once per channel.
     const burst = [5, 12, 13, 0].flatMap((channel) => [[0xb0 + channel, 0, 0], [0xb0 + channel, 32, 0], [0xc0 + channel, 0, 0]]);
     ctx.engine.receiveMidi('p5', burst);
     await quiet(ctx);
-    expect(posts.length).toBe(3);
-    expect(key1().value).toBe('Off');
+    expect(state()).toEqual([false, true]);
     ctx.clock.ms += 1000;
     ctx.engine.receiveMidi('p5', burst);
     await quiet(ctx);
-    expect(posts.length).toBe(4);
-    expect(key1().value).toBe('On');
+    expect(state()).toEqual([true, true]);
     ctx.clock.ms += 1000;
 
-    // A tape with IN/OUT keeps using it, and leaves its power alone.
+    // A tape with IN/OUT keeps using it, and leaves the slot's own switches alone.
     await selectInLuna(ctx, 'Snare');
     await press();
     expect(ctx.engine.value(tapeParam('Snare', 'bypass'), 'string_value')).toBe('bypassed');
-    expect(posts.length).toBe(4);
+    expect(ctx.engine.value('/sessions/abc/tracks/Snare/effects/tape', 'enabled')).toBe(true);
+    expect(posts.length).toBe(1);
 
     // Watch LUNA: what changes while LUNA's own button is clicked goes in the report.
     const watching = ctx.surface.watchLuna(300);
-    ctx.engine.setValue('/sessions/abc/tracks/Snare/effects/tape', 'plugin_power', false);
+    ctx.engine.setValue('/sessions/abc/tracks/Snare/effects/tape', 'enabled', false);
     await watching;
     const report = ctx.surface.report();
-    expect(report).toMatch(/Watched LUNA for 0.3 s[^]*<channel>\/effects\/tape\/plugin_power: \d\d:\d\d:\d\d false/);
+    expect(report).toMatch(/Watched LUNA for 0.3 s[^]*<channel>\/effects\/tape\/enabled: \d\d:\d\d:\d\d false/);
     expect(report).toMatch(/Edit command names: \[[^\]]*"set_inserts_in_out"/);
     expect(report).toContain('Tape slot and all below it: {');
   });
 
-  it('writes the tape\'s power itself when LUNA answers the power command and changes nothing, and reports what it tried', async () => {
+  it('falls back to the tape\'s power when LUNA will not take enabled, and reports what it tried', async () => {
     const slot = '/sessions/abc/tracks/Kick/effects/tape';
     let refuse = false;
     const ctx = await connected({
@@ -1044,11 +1058,13 @@ describe('UF8 Trim and Phase', () => {
       tape: ['Kick'],
       machines: true,
       setup: (engine) => {
-        engine.setValue(slot, 'bypass_control', null);
+        engine.setValue(slot, 'bypass_control', '');
+        engine.setValue(slot, 'enabled', true);
         engine.setValue(slot, 'plugin_power', true);
         engine.nodes.get(`${CONTEXT}/commands`).commands.set('set_inserts_power', () => null);   // success, no change
         const set = engine.set.bind(engine);
         engine.set = (from, path, data) => {
+          if (path.endsWith('/enabled')) return undefined;                                       // answered, ignored
           if (refuse && path.endsWith('/plugin_power')) throw Object.assign(new Error('read only'), { code: 'uasrv.read_only' });
           return set(from, path, data);
         };
@@ -1061,25 +1077,28 @@ describe('UF8 Trim and Phase', () => {
     };
     await selectInLuna(ctx, 'Kick');
     await press();
+    expect(ctx.engine.value(slot, 'enabled')).toBe(true);
     expect(ctx.engine.value(slot, 'plugin_power')).toBe(false);
     expect(ctx.surface.view().tape.keys[0].value).toBe('Off');
     expect(ctx.surface.view().error).toBe('');
 
-    // Neither way works: the panel says so, and the report carries what was tried and seen.
+    // No way works: the panel says so, and the report carries what was tried and seen.
     refuse = true;
     await press();
     expect(ctx.engine.value(slot, 'plugin_power')).toBe(false);
     expect(ctx.surface.view().error).toContain('LUNA did not switch this tape');
-    ctx.engine.setValue(slot, 'plugin_power', true);    // LUNA's own tape button, clicked on and off
+    ctx.engine.setValue(slot, 'enabled', false);         // LUNA's own tape button, clicked off and on
     await quiet(ctx);
-    ctx.engine.setValue(slot, 'plugin_power', false);
+    ctx.engine.setValue(slot, 'enabled', true);
     await quiet(ctx);
     await ctx.surface.probeTape();
     const report = ctx.surface.report();
-    expect(report).toContain('set_inserts_power: LUNA answered null and power still reads true');
-    expect(report).toContain('plugin_power written: power now reads false');
+    expect(report).toContain('enabled written: LUNA answered');
+    expect(report).toContain('using the slot power instead');
+    expect(report).toContain('set_inserts_power: LUNA answered null and plugin_power still reads true');
+    expect(report).toContain('plugin_power written: plugin_power now reads false');
     expect(report).toContain('plugin_power written: LUNA refused');
-    expect(report).toMatch(/Changes LUNA reported on this channel[^]*\/effects\/tape\/plugin_power = false/);
+    expect(report).toMatch(/Changes LUNA reported on this channel[^]*\/effects\/tape\/enabled = false/);
     expect(report).toContain('Tape slot as LUNA gives it: {');
     expect(report).toContain('set_inserts_in_out');
 
@@ -1087,7 +1106,7 @@ describe('UF8 Trim and Phase', () => {
     await press();
     expect(ctx.engine.value(slot, 'plugin_power')).toBe(true);
     expect(ctx.surface.view().error).toBe('');
-  }, 20000);
+  }, 30000);
 
   it('learns the tape keys on page 5, where the soft keys are also the phase keys of page 1', async () => {
     const ctx = await connected({ tape: ['Kick'], machines: true });
