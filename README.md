@@ -101,8 +101,6 @@ itself.
 
    For the track selected in LUNA, also give the UF1's fader CC 1 and one free key CC 2.
 
-4. In the **MIDI CC** box, press **SAVE AS**. You need that file for the names and colours.
-
 Other CC numbers work too, because the Add On learns whatever your controls send. Keep two
 rules: each page of a UF8 sends the same CC numbers as its page 1, one MIDI channel higher
 per page; and each UF1 summing control has a CC number that no other UF1 page uses.
@@ -145,17 +143,29 @@ a copy as text.
 SSL 360° keeps each control's name and colour inside its profile file, so they are put there
 with a small page that runs in your web browser. Nothing is uploaded.
 
+SSL 360° has two boxes, each with its own **SAVE AS** and **LOAD**. Save from and load into
+the same box:
+
+| To change | Box in SSL 360° | Tab in the label maker |
+|---|---|---|
+| Names and colours | **MIDI CC** | **Names and colours** |
+| The UF8's CC numbers (step 1) | **PROFILE** | **CC numbers** |
+
 1. Download `UF8-Label-Maker.html` from the [latest release](https://github.com/mjmakki13-cloud/uf8-trim-and-phase/releases/latest) and open it in
    Chrome or another Chromium browser.
-2. In the panel, under **UF8 setup › SSL 360° names and colours**, click **Copy names and
+2. In SSL 360°, press **SAVE AS** in the **MIDI CC** box and save a new file.
+3. In the panel, under **UF8 setup › SSL 360° names and colours**, click **Copy names and
    colours**.
-3. In the label maker, under **Names and colours**, drop the file you saved from the
-   **MIDI CC** box, paste, and click **Download profile**.
-4. In SSL 360°, press **LOAD** in the **MIDI CC** box and choose the file it gave you.
+4. In the label maker, under **Names and colours**, drop the file you just saved, paste, and
+   click **Download profile**.
+5. In SSL 360°, press **LOAD** in the **MIDI CC** box and choose the file it gave you.
 
 You now have track names on the UF8's displays, LUNA's track colours on the UF8's soft keys,
-and each summing bus's name and colour on the UF1. Do it again when tracks are added,
-renamed, moved or recoloured.
+and each summing bus's name and colour on the UF1.
+
+When tracks are added, renamed, moved or recoloured, repeat steps 2 to 5. Start with a new
+**SAVE AS** from the **MIDI CC** box every time, not an earlier save or download: the label
+maker changes only names and colours, so an old file brings its other old settings back.
 
 ## Using it
 
